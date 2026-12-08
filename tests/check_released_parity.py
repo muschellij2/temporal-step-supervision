@@ -6,8 +6,8 @@ For every fold, each held-out recording listed in runs/released/<ds>/fold_XX/met
 step_counting.inference.StepCounter("released_<ds>_fXX") and compared with the authors' PredTotal.
 Their evaluation sums prob over ALL windows including the zero-padded tail of the last window, while StepCounter
 excludes the padding, so both are reported: `ours_trainstyle` (padding included; should match PredTotal up to
-GPU/CPU float noise) and `ours` (StepCounter.step_count, what MAREA/TVS/Mobi-G use).
-This validates model loading, the raster ranges (incl. the OxWalk ranges parsed from training.log), preprocessing
+GPU/CPU float noise) and `ours` (StepCounter.step_count, what MAREA/TVS use).
+This validates model loading, the raster ranges (incl. the OxWalk ranges recomputed by scripts/prepare_released_weights.py), preprocessing
 and windowing before anything external is scored. Writes analysis/cache/released_parity.csv; exit code 1 on failure.
 """
 import argparse
