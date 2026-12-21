@@ -18,8 +18,19 @@ Scheme
   * Scoring: mass count = sum(prob)/label_width over valid (non-padded) samples, per recording.
 
   python scripts/cv_with_marea.py --device mps --folds 5 [--epochs 120] [--only_fold 0]
-Writes runs/cv_marea/<arm>/fold_k/{model.pt,bin_ranges.csv,loss_log.csv} and
-analysis/cache/cv_marea/<arm>_fold<k>.csv (resumable); summarise with analysis/cv_marea_summary.py.
+Writes runs/<tag>/<arm>/fold_k/{model.pt,bin_ranges.csv,loss_log.csv} and
+analysis/cache/<tag>/<arm>_fold<k>.csv (resumable; tag defaults to cv_marea); summarise with analysis/cv_marea_summary.py.
+Each scored fold also writes analysis/cache/<tag>/<arm>_fold<k>_probs.npz: per held-out recording the step probability
+(key "<cohort>|<subject>|<activity>"), the reference step sample indices ("...|events") and "fs", for
+analysis/marea_segmentation.py.
+
+Label-width x sampling-rate ablation (running segmentation), same folds and seed:
+  python scripts/cv_with_marea.py --fs 15 --label_width 3 --tag cv_seg_fs15_w3 ...
+  python scripts/cv_with_marea.py --fs 30 --label_width 9 --tag cv_seg_fs30_w9 ...
+At --fs 30 every cohort is first built at 15 Hz exactly as in the main CV and then upsampled 2x (polyphase), so the
+input carries the same information and only the temporal resolution of the labels and the output changes.
+Label widths must be odd (build_label_counts marks e-w//2 .. e+w//2). --rescore re-scores saved fold models (writes probs)
+without training.
 """
 import argparse
 import math
@@ -44,7 +55,22 @@ from step_counting.cross_dataset.code.cross_loaders import load_clemson_15hz, lo
 
 CFG = argparse.Namespace(sampling_rate=15, window_sec=60, height_bins=16, overlap_ratio=0.0, label_width=5,
                          min_steps_for_walk=1, model_type="dense", raster_norm="fold_percentile", raster_clip=5.0)
-OUT_DIR = ROOT / "analysis" / "cache" / "cv_marea"   # one CSV per (arm, fold) so SLURM array tasks never collide
+OUT_DIR = ROOT / "analysis" / "cache" / "cv_marea"   # one CSV per (arm, fold) so SLURM array tasks never collide; set from --tag
+TAG = "cv_marea"
+
+
+def upsample(records, fs):
+    """15 Hz records -> fs Hz (integer multiple): polyphase on xyz, event sample indices scaled."""
+    k = fs // 15
+    if k == 1:
+        return records
+    assert fs % 15 == 0, "--fs must be a multiple of 15"
+    out = []
+    for r in records:
+        x = resample_poly(r["xyz"], k, 1, axis=0).astype(np.float32)
+        e = np.unique(np.clip(np.asarray(r["events"], np.int64) * k, 0, len(x) - 1))
+        out.append(dict(r, xyz=x, events=e, length=len(x)))
+    return out
 
 
 def load_marea_15hz():
@@ -87,44 +113,56 @@ def make_folds(records, k, seed):
 
 
 @torch.no_grad()
-def score(model, recs, vmins, vmaxs, device, fold, arm):
+def score(model, recs, vmins, vmaxs, device, fold, arm, probs=None):
     model.eval()
     rows = []
+    fs = CFG.sampling_rate
     for r in recs:
         imgs, _, _ = build_windows(r, CFG, vmins, vmaxs)
         if imgs is None:                      # shorter than one window: pad like inference does
-            pad = np.vstack([r["xyz"], np.zeros((900 - len(r["xyz"]), 3), np.float32)])
+            pad = np.vstack([r["xyz"], np.zeros((fs * 60 - len(r["xyz"]), 3), np.float32)])
             imgs, _, _ = build_windows(dict(xyz=pad, events=[]), CFG, vmins, vmaxs)
         b = torch.from_numpy(imgs).permute(0, 3, 1, 2).float().to(device)
         p = torch.cat([model(b[i:i + 16]).cpu() for i in range(0, len(b), 16)]).numpy()
         valid = np.zeros(p.shape, bool)
         valid.reshape(-1)[:len(r["xyz"])] = True
         rows.append(dict(arm=arm, fold=fold, cohort=r["cohort"], subject=r["subject"], activity=r["condition"],
-                         duration_s=len(r["xyz"]) / 15, true=len(r["events"]),
+                         duration_s=len(r["xyz"]) / fs, true=len(r["events"]),
                          mass=float((p * valid).sum() / CFG.label_width)))
+        if probs is not None:
+            key = f"{r['cohort']}|{r['subject']}|{r['condition']}"
+            probs[key] = p.reshape(-1)[:len(r["xyz"])].astype(np.float16)
+            probs[key + "|events"] = np.asarray(r["events"], np.int64)
     return rows
 
 
 def run_fold(records, fold_of, fold, arm, a, device):
-    out = ROOT / "runs" / "cv_marea" / arm / f"fold_{fold}"
+    out = ROOT / "runs" / TAG / arm / f"fold_{fold}"
     test = [r for r in records if fold_of[r["subject"]] == fold]
     train = [r for r in records if fold_of[r["subject"]] != fold and (arm == "with_marea" or r["cohort"] != "marea")]
     out.mkdir(parents=True, exist_ok=True)
-    fc.save_config(out, dict(arm=arm, fold=fold, epochs=a.epochs, seed=a.seed, n_train_subjects=len({r["subject"] for r in train}),
+    fc.save_config(out, dict(arm=arm, fold=fold, epochs=a.epochs, seed=a.seed, fs=CFG.sampling_rate, label_width=CFG.label_width,
+                             n_train_subjects=len({r["subject"] for r in train}),
                              test_subjects=",".join(sorted({r["subject"] for r in test}))))
     set_deterministic(a.seed + fold)
     vmins, vmaxs = compute_bin_minmax(train, CFG)
     fc.save_ranges(out, vmins, vmaxs)
-    model = StepSeqNet(16, 15, 60, seq_len=900, in_channels=3, use_sigmoid=True).to(device)
-    if not fc.is_done(out, a.epochs):
+    fs, lw = CFG.sampling_rate, CFG.label_width
+    model = StepSeqNet(16, fs, 60, seq_len=fs * 60, in_channels=3, use_sigmoid=True).to(device)
+    if a.rescore and not (out / "model.pt").exists():
+        raise SystemExit(f"--rescore: {out / 'model.pt'} missing")
+    if not a.rescore and not fc.is_done(out, a.epochs):
         X, y, c, subj = make_split_tensors(train, CFG, vmins, vmaxs)
         sid, _ = encode_subject_ids(subj)
-        crit = AdaptiveHybridLoss(label_width=5, alpha_max=fc.ALPHA_MAX, warmup_ratio=fc.WARMUP_RATIO,
+        crit = AdaptiveHybridLoss(label_width=lw, alpha_max=fc.ALPHA_MAX, warmup_ratio=fc.WARMUP_RATIO,
                                   ramp_epochs=fc.RAMP_EPOCHS, eps=fc.REL_EPS, count_mode="mass")
         fc.fit(model, X, y, c, sid, crit, device, out, a.epochs, a.num_workers)
         del X, y, c
     model.load_state_dict(torch.load(out / "model.pt", map_location=device))
-    return score(model, test, vmins, vmaxs, device, fold, arm)
+    probs = {"fs": np.asarray(fs), "label_width": np.asarray(lw)}
+    rows = score(model, test, vmins, vmaxs, device, fold, arm, probs)
+    np.savez_compressed(OUT_DIR / f"{arm}_fold{fold}_probs.npz", **probs)
+    return rows
 
 
 def main():
@@ -136,15 +174,25 @@ def main():
     p.add_argument("--epochs", type=int, default=fc.EPOCHS)
     p.add_argument("--num_workers", type=int, default=0)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--fs", type=int, default=15, help="model rate (15 or a multiple of 15; cohorts are upsampled from 15 Hz)")
+    p.add_argument("--label_width", type=int, default=5, help="dense label width in samples (odd)")
+    p.add_argument("--tag", default="cv_marea", help="runs/<tag>/ and analysis/cache/<tag>/")
+    p.add_argument("--rescore", action="store_true", help="score saved fold models again (writes _probs.npz), no training")
     a = p.parse_args()
+    global OUT_DIR, TAG
+    if a.label_width % 2 == 0:
+        raise SystemExit("--label_width must be odd")
+    CFG.sampling_rate, CFG.label_width, TAG = a.fs, a.label_width, a.tag
+    OUT_DIR = ROOT / "analysis" / "cache" / a.tag
     device = torch.device(a.device)
     records = load_all()
-    fold_of = make_folds(records, a.folds, a.seed)
+    fold_of = make_folds(records, a.folds, a.seed)    # folds use subjects only, so they are the same at every fs
+    records = upsample(records, a.fs)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for fold in ([a.only_fold] if a.only_fold is not None else range(a.folds)):
         for arm in a.arms:
             f = OUT_DIR / f"{arm}_fold{fold}.csv"
-            if f.exists():
+            if f.exists() and not a.rescore:
                 print(f"skip {arm} fold {fold} (scored)")
                 continue
             pd.DataFrame(run_fold(records, fold_of, fold, arm, a, device)).to_csv(f, index=False)

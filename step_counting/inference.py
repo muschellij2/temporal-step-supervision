@@ -15,6 +15,11 @@ What is done for you so inputs match training:
   * 60 s non-overlapping windows, last window zero-padded (padding is excluded
     from the count)
   * count = sum(prob) / label_width ("mass" mode, the evaluation default)
+  * step times: local maxima of prob (``step_times_s``, ``peak_steps``). The older hard-switch decoder
+    (centres of runs of prob >= threshold) is kept as ``step_times_switch_s`` / ``step_count_switch``,
+    but it merges consecutive steps whenever prob stays above threshold between them, which is what
+    happens at running cadence (label width 5 at 15 Hz covers ~90 % of a 165 steps/min step interval):
+    on held-out MAREA running it found 17 % of the steps while peak picking found 96 %.
 
 Input must be WRIST accelerometer, columns (x, y, z), in units of g (use
 ``units="m/s2"`` if yours is in m/s^2). Axis/orientation conventions are NOT
@@ -30,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from scipy.signal import resample_poly
+from scipy.signal import find_peaks, resample_poly
 
 ROOT = Path(__file__).resolve().parents[1]
 G = 9.80665
@@ -55,6 +60,14 @@ RELEASED_SPECS = {f"released_{ds}_f{k:02d}": dict(run=f"released/{ds}/fold_{k:02
 ENSEMBLES = {f"released_{ds}": [f"released_{ds}_f{k:02d}" for k in range(1, n + 1)] for ds, (n, _) in RELEASED.items()}
 ALL_SPECS = {**MODEL_SPECS, **RELEASED_SPECS}
 WINDOW_SEC, HEIGHT_BINS = 60, 16
+PEAK_HEIGHT, PEAK_MIN_GAP_S = 0.2, 0.25   # peak decoder: local maxima >= 0.2, at least 0.25 s apart (<= 240 steps/min)
+
+
+def peak_steps(prob, fs, height=PEAK_HEIGHT, min_gap_s=PEAK_MIN_GAP_S):
+    """Sample indices of step events: local maxima of the step probability. Works on a saturated trace
+    (running), where the steps are bumps on a plateau above any fixed threshold."""
+    idx, _ = find_peaks(np.asarray(prob, float), height=height, distance=max(1, int(round(min_gap_s * fs))))
+    return idx
 
 
 def make_counter(name, **kw):
@@ -67,13 +80,18 @@ class StepResult:
     model: str
     model_fs: int                 # rate the model ran at (Hz)
     step_count: float             # total steps, sum(prob)/label_width
-    step_count_switch: int        # alternative: number of runs of prob >= threshold
-    step_times_s: np.ndarray      # centre of each above-threshold run, seconds from start
+    step_count_switch: int        # alternative: number of runs of prob >= threshold (merges steps when saturated)
+    step_times_switch_s: np.ndarray   # centre of each above-threshold run, seconds from start
+    step_times_s: np.ndarray      # peak decoder (peak_steps): one time per local maximum, seconds from start
     prob: np.ndarray              # per-sample step probability at model_fs (padding removed)
     prob_times_s: np.ndarray      # time of each prob sample, seconds
     window_counts: np.ndarray     # mass count per 60 s window
     duration_s: float
     member_probs: dict | None = None   # EnsembleCounter only: {member name: per-sample prob} (padding removed)
+
+    @property
+    def step_count_peaks(self):
+        return len(self.step_times_s)
 
     @property
     def steps_per_minute(self):
@@ -189,7 +207,8 @@ class StepCounter:
 
         return StepResult(
             model=name or self.name, model_fs=self.fs, step_count=float(window_counts.sum()),
-            step_count_switch=int(n_switch), step_times_s=np.asarray(step_times), prob=flat,
+            step_count_switch=int(n_switch), step_times_switch_s=np.asarray(step_times),
+            step_times_s=peak_steps(flat, self.fs) / self.fs, prob=flat,
             prob_times_s=np.arange(n) / self.fs, window_counts=window_counts, duration_s=n / self.fs,
             member_probs=member_probs)
 

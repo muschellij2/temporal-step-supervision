@@ -31,6 +31,7 @@ def main():
     print(f"model={r.model} ({r.model_fs} Hz) duration={r.duration_s:.1f}s")
     print(f"steps (mass)   = {r.step_count:.1f}   ({r.steps_per_minute:.1f}/min)")
     print(f"steps (switch) = {r.step_count_switch}")
+    print(f"steps (peaks)  = {r.step_count_peaks}")
     print("per-60s-window:", [round(float(c), 1) for c in r.window_counts])
     if a.out:
         r.to_frame().to_csv(a.out, index=False)

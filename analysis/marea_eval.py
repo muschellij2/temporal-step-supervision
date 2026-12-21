@@ -73,10 +73,12 @@ def run_marea(force=False, models=MODELS, tag=""):
         for r in man.itertuples():
             res = sc.predict_csv(ROOT / "data/marea" / r.file, fs=r.fs)
             true_t = ev[(ev.subject == r.subject) & (ev.activity == r.activity)].time_s.to_numpy()
-            tp, fp, fn, offs = match_events(res.step_times_s, true_t)
+            # legacy event columns: hard-switch decoder, +-0.25 s (uninformative at running cadence; see
+            # analysis/marea_segmentation.py for the peak decoder, phase-locking and the chance baseline)
+            tp, fp, fn, offs = match_events(res.step_times_switch_s, true_t)
             rows.append(dict(model=name, subject=r.subject, activity=r.activity, group=r.group,
                              duration_s=r.duration_s, true=r.n_steps, mass=res.step_count,
-                             switch=res.step_count_switch, tp=tp, fp=fp, fn=fn,
+                             switch=res.step_count_switch, peaks=res.step_count_peaks, tp=tp, fp=fp, fn=fn,
                              median_offset_s=float(np.median(offs)) if len(offs) else np.nan,
                              peak_prob=peak_prob_at_steps(res.prob, res.model_fs, true_t),
                              model_fs=res.model_fs))

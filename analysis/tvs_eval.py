@@ -1,0 +1,360 @@
+"""Score every step model on Mobilise-D TVS (reduced by scripts/reduce_mobilised_tvs.py into data/tvs): free living
+(~2.5 h per participant) against INDIP, and the lab trials against INDIP and Stereophoto (optical motion capture).
+One participant per call, so it runs as a Slurm array (analysis/tvs_eval.sh); --summarise pools them.
+
+  python analysis/tvs_eval.py --task 7                       # 1-based participant index (default SLURM_ARRAY_TASK_ID)
+  python analysis/tvs_eval.py --summarise                    # -> summary_*.csv and summary.txt
+
+Models (all scored on the axes AS RECORDED; none chooses a rotation at test time):
+  clemson, oxwalk, combined, all3                final models (step_counting/inference.py); never saw TVS
+  released_clemson, released_oxwalk              the original authors' released CV folds, ensembled (mean probability);
+                                                 each fold is also kept in the per-unit totals (released_<ds>_fXX)
+  orient_<arm>                                   runs/orient/full/<arm>/full, three-cohort orientation arms; never saw TVS
+  fuller_<arm>                                   runs/orient_fuller/full/<arm>/full: trained WITH the TVS LAB trials of these same
+                                                 participants (in_training_tvs_lab = True). Free living is a different session
+                                                 but the same people and device, so it is not an independent test for these.
+
+Reference: initial contacts (= steps) of the ContinuousWalkingPeriod (CWP) level. A model's count for a bout is
+sum(prob)/label_width inside the bout padded by PAD_S (bout Start/End sit on the first/last step), and peaks = the
+peak decoder's events in the same span. Outside every bout of any level (CWP or MicroWB, padded), the reference has no
+steps, so model mass there is either false positives or steps INDIP did not register (it is reported, not scored).
+
+Clock alignment (the wrist stream and INDIP events share one time axis only if the reducer's t0 is right and neither
+clock drifts over 2.5 h). Per 15-min segment with >= 30 reference steps:
+  fine:   lag in [-3, 3] s maximising the correlation of the all3 step probability with the reference step train
+          (Gaussian, sd 0.1 s), at the model rate; with the correlation at that lag and at lag 0
+  coarse: lag in [-120, 120] s maximising the correlation, at 1 Hz, of wrist activity (SD of |acc| per second) with the
+          inside-a-bout indicator
+A constant fine lag of about +-0.2 s is the arm-swing vs heel-strike phase; a lag that grows along the recording is drift.
+
+Outputs, per participant (<out>/per_participant/<cohort>_<id>_*): bouts.csv.gz (bout x model), units.csv.gz
+(unit x system x model totals), epochs.npz (1 s epochs: reference coverage + model mass), align.csv.gz, done.json last.
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+COHORTS = ["CHF", "COPD", "HA", "MS", "PD", "PFF"]
+CWP, MICRO = "ContinuousWalkingPeriod", "MicroWB"
+PAD_S = 0.5
+FS_IN = 100.0
+STD = ["clemson", "oxwalk", "combined", "all3", "released_clemson", "released_oxwalk"]
+
+
+def participants(tvs):
+    return [(c, p.name) for c in COHORTS if (tvs / c).is_dir()
+            for p in sorted((tvs / c).iterdir()) if (p / "info.csv").exists()]
+
+
+def read(p):
+    try:
+        return pd.read_csv(p)
+    except (FileNotFoundError, pd.errors.EmptyDataError):
+        return pd.DataFrame()
+
+
+# ------------------------------------------------------------------------------------------------------------- models
+class Model:
+    def __init__(self, name, kind, key, device):
+        from step_counting.inference import make_counter
+        from step_counting.orient_model import LABEL_WIDTH, OrientPredictor
+        self.name = name
+        self.in_training_tvs_lab = kind == "fuller"
+        if kind == "std":
+            self.net = make_counter(key, device=device)
+            self.fs, self.lw, self.orient = self.net.fs, self.net.spec["label_width"], False
+        else:
+            run = ROOT / "runs" / ("orient" if kind == "orient" else "orient_fuller") / "full" / key / "full"
+            self.net, self.fs, self.lw, self.orient = OrientPredictor(run, device=device), 15, LABEL_WIDTH, True
+
+    def probs(self, xyz):
+        """{name: prob at self.fs} (ensembles also return their members)."""
+        if self.orient:
+            return {self.name: self.net.predict_prob(xyz, FS_IN)}
+        res = self.net.predict(xyz, FS_IN)
+        return {self.name: res.prob, **(res.member_probs or {})}
+
+
+def load_models(device, only=None):
+    from step_counting.inference import ALL_SPECS, ENSEMBLES
+    specs = []
+    for n in STD:
+        run_ok = (n in ENSEMBLES and all((ROOT / "runs" / ALL_SPECS[m]["run"] / "model.pt").exists() for m in ENSEMBLES[n])) or \
+                 (n in ALL_SPECS and (ROOT / "runs" / ALL_SPECS[n]["run"] / "model.pt").exists())
+        if run_ok:
+            specs.append((n, "std", n))
+    for kind, tag in (("orient", "orient"), ("fuller", "orient_fuller")):
+        base = ROOT / "runs" / tag / "full"
+        if base.is_dir():
+            for arm in sorted(p.name for p in base.iterdir() if (p / "full/model.pt").exists()):
+                specs.append((f"{kind}_{arm}", kind, arm))
+    if only:
+        specs = [s for s in specs if s[0] in only]
+    return [Model(n, k, key, device) for n, k, key in specs]
+
+
+# ---------------------------------------------------------------------------------------------------------- helpers
+def uniform(w):
+    """Wrist samples of one unit on a uniform 100 Hz grid (linear interpolation over gaps); returns t0, xyz, n_gaps, max_gap."""
+    t = w.time_s.to_numpy(float)
+    xyz = w[["x", "y", "z"]].to_numpy(float)
+    d = np.diff(t)
+    gaps = d > 1.5 / FS_IN
+    if not gaps.any():
+        return t[0], xyz, 0, float(d.max()) if len(d) else 0.0
+    grid = t[0] + np.arange(int(round((t[-1] - t[0]) * FS_IN)) + 1) / FS_IN
+    xyz = np.column_stack([np.interp(grid, t, xyz[:, k]) for k in range(3)])
+    return t[0], xyz, int(gaps.sum()), float(d.max())
+
+
+def inside(t, spans, pad=PAD_S):
+    m = np.zeros(len(t), bool)
+    for a, b in spans:
+        i0, i1 = np.searchsorted(t, [a - pad, b + pad])
+        m[i0:i1] = True
+    return m
+
+
+def plv(x, t):
+    i = np.searchsorted(t, x) - 1
+    ok = (i >= 0) & (i < len(t) - 1)
+    i, x = i[ok], x[ok]
+    if len(x) < 5:
+        return np.nan
+    ph = 2 * np.pi * (x - t[i]) / (t[i + 1] - t[i])
+    return float(np.abs(np.exp(1j * ph).mean()))
+
+
+def best_lag(a, b, max_lag):
+    """Lag L (samples) maximising corr(a[t], b[t - L]) within +-max_lag; returns L, r(L), r(0)."""
+    a, b = (a - a.mean()) / (a.std() + 1e-12), (b - b.mean()) / (b.std() + 1e-12)
+    n, rs = len(a), {}
+    for L in range(-max_lag, max_lag + 1):
+        if L >= 0:
+            rs[L] = float(np.dot(a[L:], b[:n - L]) / (n - abs(L)))
+        else:
+            rs[L] = float(np.dot(a[:n + L], b[-L:]) / (n - abs(L)))
+    L = max(rs, key=rs.get)
+    return L, rs[L], rs[0]
+
+
+def alignment(unit, session, t0, xyz, p_all3, fs, ic_t, spans):
+    rows = []
+    dur = len(xyz) / FS_IN
+    seg = 900.0
+    vm = np.linalg.norm(xyz, axis=1)
+    n1 = int(dur)
+    act = vm[:n1 * int(FS_IN)].reshape(n1, int(FS_IN)).std(axis=1) if n1 else np.array([])
+    tsec = t0 + np.arange(n1) + 0.5
+    ind = inside(tsec, spans, pad=0.0).astype(float)
+    tm = t0 + np.arange(len(p_all3)) / fs
+    for s0 in np.arange(0, max(dur, 1), seg):
+        a, b = t0 + s0, t0 + min(s0 + seg, dur)
+        k = ic_t[(ic_t >= a) & (ic_t < b)]
+        if len(k) < 30:
+            continue
+        i0, i1 = np.searchsorted(tm, [a, b])
+        g = np.zeros(i1 - i0)
+        sd = 0.1 * fs
+        for e in (k - a) * fs:
+            lo, hi = int(max(0, e - 4 * sd)), int(min(len(g), e + 4 * sd + 1))
+            idx = np.arange(lo, hi)
+            g[lo:hi] += np.exp(-0.5 * ((idx - e) / sd) ** 2)
+        Lf, rf, rf0 = best_lag(p_all3[i0:i1], g, int(3 * fs))
+        j0, j1 = int(s0), int(min(s0 + seg, n1))
+        Lc, rc, rc0 = best_lag(act[j0:j1], ind[j0:j1], 120) if j1 - j0 > 300 and ind[j0:j1].std() > 0 else (np.nan,) * 3
+        rows.append(dict(session=session, unit=unit, seg_start_s=s0, n_ref_steps=len(k), fine_lag_s=Lf / fs, fine_r=rf,
+                         fine_r0=rf0, coarse_lag_s=Lc, coarse_r=rc, coarse_r0=rc0))
+    return rows
+
+
+# -------------------------------------------------------------------------------------------------------- per unit
+def score_unit(session, unit, w, wb, ics, models, epochs, info):
+    t0, xyz, n_gaps, max_gap = uniform(w)
+    dur = len(xyz) / FS_IN
+    probs = {}
+    for m in models:
+        for name, p in m.probs(xyz).items():
+            probs[name] = (p, m.fs, m.lw, m.in_training_tvs_lab, name == m.name)
+    bouts, units = [], []
+    systems = sorted(wb.system.unique()) if len(wb) else []
+    n_sec = int(np.ceil(dur))
+    esec = t0 + np.arange(n_sec)
+    ep = {"t0": np.asarray(t0)}
+    for sysn in systems:
+        cw = wb[(wb.system == sysn) & (wb.level == CWP)].sort_values("start_s")
+        anyb = wb[wb.system == sysn]
+        ic = ics[(ics.system == sysn) & (ics.level == CWP)]
+        spans = list(zip(cw.start_s, cw.end_s))
+        any_spans = list(zip(anyb.start_s, anyb.end_s))
+        ic_t = np.sort(ic.time_s.to_numpy(float))
+        cov = np.zeros(n_sec)
+        for a, b in spans:
+            lo, hi = int(max(0, np.floor(a - t0))), int(min(n_sec, np.ceil(b - t0)))
+            for s in range(lo, hi):
+                cov[s] += max(0.0, min(b, esec[s] + 1) - max(a, esec[s]))
+        ep[f"{sysn}|cov"] = cov.astype(np.float16)
+        ep[f"{sysn}|any"] = inside(esec + 0.5, any_spans, pad=2.0)
+        ep[f"{sysn}|ref_steps"] = np.histogram(ic_t - t0, np.arange(n_sec + 1))[0].astype(np.int16)
+        for name, (p, fs, lw, intr, primary) in probs.items():
+            from step_counting.inference import peak_steps
+            tm = t0 + np.arange(len(p)) / fs
+            pk = tm[peak_steps(p, fs)]
+            m_in, m_any = inside(tm, spans), inside(tm, any_spans)
+            units.append(dict(session=session, unit=unit, system=sysn, model=name, in_training_tvs_lab=intr,
+                              duration_s=dur, n_gaps=n_gaps, max_gap_s=max_gap, bout_s=float(cw.duration.sum()),
+                              ref_steps=len(ic_t), mass_in=float(p[m_in].sum() / lw), mass_out=float(p[~m_any].sum() / lw),
+                              mass_all=float(p.sum() / lw), peaks_in=int(inside(pk, spans).sum()),
+                              peaks_out=int((~inside(pk, any_spans)).sum()), out_s=float((~m_any).sum() / fs)))
+            if not primary:
+                continue
+            if sysn == systems[0]:
+                ep[f"mass|{name}"] = (np.histogram(tm - t0, np.arange(n_sec + 1), weights=p)[0] / lw).astype(np.float16)
+            for b in cw.itertuples():
+                mb = inside(tm, [(b.start_s, b.end_s)])
+                pb = pk[(pk >= b.start_s - PAD_S) & (pk <= b.end_s + PAD_S)]
+                kb = ic_t[(ic_t >= b.start_s - 0.01) & (ic_t <= b.end_s + 0.01)]
+                bouts.append(dict(session=session, unit=unit, system=sysn, wb=b.wb, start_s=b.start_s, duration=b.duration,
+                                  ref_steps=len(kb), ref_cadence=b.cadence, ref_speed=b.walking_speed,
+                                  ref_stride_length=b.stride_length, model=name, in_training_tvs_lab=intr,
+                                  mass=float(p[mb].sum() / lw), peaks=len(pb), plv=plv(pb, kb)))
+    for sysn in systems:
+        if sysn != "INDIP":
+            continue
+        cw = wb[(wb.system == sysn) & (wb.level == CWP)]
+        ic_t = np.sort(ics[(ics.system == sysn) & (ics.level == CWP)].time_s.to_numpy(float))
+        if "all3" in probs:
+            p, fs = probs["all3"][0], probs["all3"][1]
+            info["align"] += alignment(unit, session, t0, xyz, p, fs, ic_t, list(zip(cw.start_s, cw.end_s)))
+    epochs[f"{session}|{unit}"] = ep
+    return bouts, units
+
+
+def run_participant(a, cohort, pid, models):
+    src = a.tvs / cohort / pid
+    dst = a.out / "per_participant"
+    stem = dst / f"{cohort}_{pid}"
+    if Path(f"{stem}_done.json").exists() and not a.force:
+        print(f"{cohort} {pid}: done", flush=True)
+        return
+    dst.mkdir(parents=True, exist_ok=True)
+    info = dict(align=[])
+    bouts, units, epochs = [], [], {}
+    for session in ("free_living", "lab"):
+        d = src / session
+        w = read(d / "wrist.csv.gz")
+        if w.empty:
+            continue
+        wb, ics = read(d / "wb.csv.gz"), read(d / "ics.csv.gz")
+        for unit, wu in w.groupby("unit", sort=False):
+            wbu = wb[wb.unit == unit] if len(wb) else wb
+            icu = ics[ics.unit == unit] if len(ics) else ics
+            if wbu.empty or len(wu) < FS_IN * 2:
+                continue
+            b, u = score_unit(session, unit, wu, wbu, icu, models, epochs, info)
+            bouts += b
+            units += u
+            print(f"  {cohort} {pid} {session} {unit}: {len(wu) / FS_IN / 60:.1f} min", flush=True)
+    meta = pd.read_csv(src / "info.csv").iloc[0].to_dict()
+    for df, name in ((bouts, "bouts"), (units, "units"), (info["align"], "align")):
+        out = pd.DataFrame(df)
+        out.insert(0, "id", pid)
+        out.insert(0, "cohort", cohort)
+        out.to_csv(f"{stem}_{name}.csv.gz", index=False)
+    np.savez_compressed(f"{stem}_epochs.npz", **{f"{k}|{kk}": v for k, ep in epochs.items() for kk, v in ep.items()})
+    Path(f"{stem}_done.json").write_text(json.dumps(dict(cohort=cohort, id=pid, wrist=meta.get("wrist"),
+                                                         handedness=meta.get("handedness"), walking_aid=meta.get("walking_aid"),
+                                                         models=[m.name for m in models]), default=str))
+    print(f"{cohort} {pid}: {len(bouts)} bout rows, {len(units)} unit rows", flush=True)
+
+
+# ------------------------------------------------------------------------------------------------------- summarise
+def summarise(a):
+    pp = a.out / "per_participant"
+    cat = lambda n: pd.concat([read(f) for f in sorted(pp.glob(f"*_{n}.csv.gz"))], ignore_index=True)  # noqa: E731
+    units, bouts, align = cat("units"), cat("bouts"), cat("align")
+    meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json"))])
+    meta["id"] = meta["id"].astype(str)
+    for df in (units, bouts, align):
+        df["id"] = df["id"].astype(str)
+    L = [f"{meta.shape[0]} participants scored"]
+
+    # participant totals: free living vs INDIP, lab vs INDIP and vs Stereophoto
+    part = units.groupby(["session", "system", "model", "in_training_tvs_lab", "cohort", "id"], as_index=False)[
+        ["ref_steps", "mass_in", "peaks_in", "mass_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
+    part = part[part.ref_steps > 0].merge(meta[["id", "wrist", "walking_aid"]], on="id", how="left")
+    for k in ("mass_in", "peaks_in"):
+        part[f"pe_{k}"] = 100 * (part[k] / part.ref_steps - 1)
+        part[f"ape_{k}"] = part[f"pe_{k}"].abs()
+    part["out_steps_per_h"] = part.mass_out / (part.out_s / 3600).clip(lower=1e-6)
+    part.to_csv(a.out / "summary_participants.csv", index=False)
+    g = part.groupby(["session", "system", "model", "in_training_tvs_lab"])
+    s = g.agg(n=("id", "nunique"), MAPE=("ape_mass_in", "mean"), MPE=("pe_mass_in", "mean"),
+              MAPE_peaks=("ape_peaks_in", "mean"), out_steps_per_h=("out_steps_per_h", "median")).reset_index()
+    s.to_csv(a.out / "summary_models.csv", index=False)
+    coh = part.groupby(["session", "system", "model", "cohort"]).ape_mass_in.mean().unstack()
+    coh.to_csv(a.out / "summary_by_cohort.csv")
+
+    # bout level: cadence agreement and phase-locking, by bout length
+    bouts["dur_bin"] = pd.cut(bouts.duration, [0, 10, 30, 60, np.inf], labels=["<10 s", "10-30 s", "30-60 s", ">60 s"])
+    bouts["cad_mass"] = 60 * bouts.mass / bouts.duration
+    bouts["cad_err"] = bouts.cad_mass - bouts.ref_cadence
+    bs = bouts.groupby(["session", "system", "model", "dur_bin"], observed=True).agg(
+        n=("ref_steps", "size"), ref=("ref_steps", "sum"), mass=("mass", "sum"), peaks=("peaks", "sum"),
+        cad_bias=("cad_err", "median"), cad_mae=("cad_err", lambda x: x.abs().median()), plv=("plv", "median")).reset_index()
+    bs["pe"] = 100 * (bs.mass / bs.ref - 1)
+    bs.to_csv(a.out / "summary_bouts.csv", index=False)
+    al = align.groupby(["session"]).agg(segments=("fine_lag_s", "size"), fine_lag_median=("fine_lag_s", "median"),
+                                        fine_lag_iqr=("fine_lag_s", lambda x: x.quantile(.75) - x.quantile(.25)),
+                                        fine_r=("fine_r", "median"), coarse_lag_median=("coarse_lag_s", "median"),
+                                        coarse_abs_gt5=("coarse_lag_s", lambda x: float((x.abs() > 5).mean())))
+    drift = align[align.session == "free_living"].groupby(["cohort", "id", "unit"]).apply(
+        lambda d: np.polyfit(d.seg_start_s / 3600, d.fine_lag_s, 1)[0] if len(d) >= 3 else np.nan).rename("drift_s_per_h")
+    drift.reset_index().to_csv(a.out / "summary_drift.csv", index=False)
+    pd.set_option("display.width", 220)
+    L += ["", "=== clock alignment (lag of the wrist stream vs INDIP; + = wrist late) ===", al.round(3).to_string(),
+          f"free-living drift, s per hour: median {drift.median():.3f}, |drift| > 0.1 s/h in {(drift.abs() > 0.1).mean():.0%} of units",
+          "", "=== participant level (count inside CWP bouts; MAPE %, mean over participants) ===",
+          s.round(1).to_string(index=False), "", "=== by cohort, MAPE % ===", coh.round(1).to_string(),
+          "", "=== bouts by duration ===", bs.round(2).to_string(index=False)]
+    (a.out / "summary.txt").write_text("\n".join(L) + "\n")
+    print("\n".join(L))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tvs", type=Path, default=ROOT / "data/tvs")
+    ap.add_argument("--out", type=Path, default=ROOT / "analysis/cache/tvs_eval")
+    ap.add_argument("--task", type=int)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--models", nargs="+", default=None, help="subset of model names (default: all found)")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--summarise", action="store_true")
+    ap.add_argument("--list", action="store_true")
+    a = ap.parse_args()
+    if a.summarise:
+        return summarise(a)
+    ps = participants(a.tvs)
+    if a.list:
+        for i, (c, p) in enumerate(ps, 1):
+            print(i, c, p)
+        return print(f"{len(ps)} participants")
+    task = a.task or int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
+    if not 1 <= task <= len(ps):
+        raise SystemExit(f"task {task} outside 1..{len(ps)}")
+    import torch
+    torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
+    models = load_models(a.device, a.models)
+    print("models:", [m.name for m in models], flush=True)
+    run_participant(a, *ps[task - 1], models)
+
+
+if __name__ == "__main__":
+    main()
