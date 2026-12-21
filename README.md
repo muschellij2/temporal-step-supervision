@@ -221,3 +221,29 @@ python tests/check_released_parity.py                       # released folds re-
 bash scripts/slurm/submit_gpu.sh scripts/slurm/released_eval.sbatch   # parity, MAREA, TVS (3 array tasks)
 ```
 Outputs (analysis/cache): `released_parity.csv`, `marea_counts_released.csv`, `orient_tvs_*_released.csv`.
+
+## Step times: counting vs segmenting (running)
+`StepResult.step_times_s` is now the **peak decoder** (local maxima of the step probability, >= 0.2, >= 0.25 s apart;
+`step_counting.inference.peak_steps`). The original hard-switch decoder (centres of runs of p >= 0.5) is kept as
+`step_times_switch_s` / `step_count_switch`. With running in training the probability saturates (p > 0.5 for most of a
+running bout), so the switch decoder merges steps (held-out MAREA running: 17 % of steps found) while the count
+(`step_count`, probability mass) and the peaks stay right. Event F1 at +-0.25 s cannot show this: events shifted by half a
+step score the same, so `analysis/marea_segmentation.py` reports phase-locking to the reference step cycle and 10 s binned
+error with a chance baseline.
+```bash
+bash scripts/slurm/submit_gpu.sh scripts/slurm/cv_seg.sbatch      # rescore cv_marea + label width x fs ablation (20 tasks)
+python analysis/marea_segmentation.py --zero_shot marea_probs marea_probs_released
+```
+`scripts/cv_with_marea.py` takes `--fs`, `--label_width` (odd), `--tag` and `--rescore`, and saves held-out probabilities.
+
+## Mobilise-D TVS free-living benchmark (JHPCE)
+Specification: `docs/free_living_benchmark.md`. Input is the reduced TVS (`scripts/reduce_mobilised_tvs.py` -> `data/tvs`,
+both sessions, INDIP + Stereophoto).
+```bash
+sbatch analysis/tvs_eval.sh            # every model, free living vs INDIP + lab vs INDIP/Stereophoto + clock alignment (CPU array)
+sbatch analysis/stepcount_tvs.sh       # stepcount SSL/RF, same schema
+sbatch analysis/eldernet_tvs.sh        # ElderNet (fine-tuned on TVS: in sample, reported separately)
+python analysis/tvs_eval.py --summarise
+# training with TVS free living (cohort tvs_fl): 5-fold CV + leave-one-clinical-cohort-out
+bash scripts/slurm/submit_gpu.sh scripts/slurm/orient_fl.sbatch   # see the header for the record-cache job to run first
+```
