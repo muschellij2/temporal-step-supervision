@@ -47,7 +47,11 @@ def main():
             sc = StepCounter(f"released_{ds}_f{k:02d}", device=a.device)
             met = pd.read_csv(ROOT / "runs/released" / ds / f"fold_{k:02d}/metrics_fold.csv")
             for r in met.itertuples():
-                xyz, fs = load_recording(ds, r)
+                try:
+                    xyz, fs = load_recording(ds, r)
+                except FileNotFoundError as e:
+                    print("missing:", e, flush=True)
+                    continue
                 probs, n = sc.window_probs(xyz, fs)
                 lw = sc.spec["label_width"]
                 rows.append(dict(dataset=ds, fold=k, subject=r.Subject, condition=getattr(r, "Condition", ""),

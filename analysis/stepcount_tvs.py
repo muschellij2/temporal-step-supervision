@@ -80,7 +80,8 @@ def main():
             continue
         wb, ics = read(d / "wb.csv.gz"), read(d / "ics.csv.gz")
         for unit, wu in w.groupby("unit", sort=False):
-            wbu, icu = wb[wb.unit == unit], ics[ics.unit == unit]
+            wbu = wb[wb.unit == unit] if len(wb) else wb
+            icu = ics[ics.unit == unit] if len(ics) else ics
             if wbu.empty or len(wu) < FS_IN * 12:           # stepcount needs at least one 10 s window
                 continue
             t0, xyz, n_gaps, max_gap = uniform(wu)
