@@ -1,0 +1,33 @@
+#!/bin/bash
+#SBATCH -J ELDTVS
+#SBATCH --array=1-108%50
+#SBATCH -p shared
+#SBATCH -c 4
+#SBATCH --mem=8G
+#SBATCH --time=03:00:00
+#SBATCH -o logs/ELDTVS_%A_%a.out
+#SBATCH -e logs/ELDTVS_%A_%a.err
+# ElderNet on the reduced Mobilise-D TVS data (analysis/eldernet_tvs.py), one participant per array task.
+# Submit from the repo root with R available (module load conda_R):
+#   mkdir -p logs && sbatch analysis/eldernet_tvs.sh
+# then, when every task is done:
+#   python analysis/eldernet_tvs.py --tvs data/tvs --out analysis/cache/eldernet_tvs --summarise
+# Uses the same Python, pipeline and weights as gaitquality() in R, found through R; override any of them with
+# PY=<python>, PIPE=<gaitquality inst/python dir>, WEIGHTS=<dir with the 6 .pt files>.
+set -euo pipefail
+TVS=${TVS:-data/tvs}
+OUT=${OUT:-analysis/cache/eldernet_tvs}
+if [ -z "${PY:-}" ] || [ -z "${PIPE:-}" ] || [ -z "${WEIGHTS:-}" ]; then
+  command -v Rscript >/dev/null || { echo "Rscript not on PATH: module load conda_R before sbatch, or set PY, PIPE, WEIGHTS"; exit 1; }
+  r=$(Rscript -e 'suppressMessages(gaitquality::py_require_gaitquality());
+                  cat(reticulate::py_config()$python, system.file("python", package = "gaitquality"),
+                      gaitquality::gq_weights_dir(), sep = "\n")' | tail -3)
+  PY=${PY:-$(sed -n 1p <<<"$r")}
+  PIPE=${PIPE:-$(sed -n 2p <<<"$r")}
+  WEIGHTS=${WEIGHTS:-$(sed -n 3p <<<"$r")}
+fi
+echo "python: $PY"; echo "pipeline: $PIPE"; echo "weights: $WEIGHTS"
+[ "$(ls "$WEIGHTS"/*.pt 2>/dev/null | wc -l)" -ge 6 ] || {
+  echo "fewer than 6 .pt files in $WEIGHTS: run gaitquality::gq_download_weights() in R, or set WEIGHTS"; exit 1; }
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1} MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+"$PY" analysis/eldernet_tvs.py --tvs "$TVS" --out "$OUT" --pipeline "$PIPE" --weights "$WEIGHTS"
