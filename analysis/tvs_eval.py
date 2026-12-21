@@ -22,7 +22,8 @@ steps, so model mass there is either false positives or steps INDIP did not regi
 Clock alignment (the wrist stream and INDIP events share one time axis only if the reducer's t0 is right and neither
 clock drifts over 2.5 h). Per 15-min segment with >= 30 reference steps:
   fine:   lag in [-3, 3] s maximising the correlation of the all3 step probability with the reference step train
-          (Gaussian, sd 0.1 s), at the model rate; with the correlation at that lag and at lag 0
+          (Gaussian, sd 0.1 s), at the model rate; with the correlation at that lag and at lag 0 (ambiguous by ~1 step period)
+  mid:    the same two signals smoothed to step RATE (Gaussian, sd 1 s), lag in [-10, 10] s: the offset and drift estimate
   coarse: lag in [-120, 120] s maximising the correlation, at 1 Hz, of wrist activity (SD of |acc| per second) with the
           inside-a-bout indicator
 A constant fine lag of about +-0.2 s is the arm-swing vs heel-strike phase; a lag that grows along the recording is drift.
@@ -168,10 +169,13 @@ def alignment(unit, session, t0, xyz, p_all3, fs, ic_t, spans):
             idx = np.arange(lo, hi)
             g[lo:hi] += np.exp(-0.5 * ((idx - e) / sd) ** 2)
         Lf, rf, rf0 = best_lag(p_all3[i0:i1], g, int(3 * fs))
+        # mid: step RATE (both smoothed with a Gaussian, sd 1 s) -> no one-step ambiguity; used for offset and drift
+        ker = np.exp(-0.5 * (np.arange(-4 * fs, 4 * fs + 1) / fs) ** 2)
+        Lm, rm, rm0 = best_lag(np.convolve(p_all3[i0:i1], ker, "same"), np.convolve(g, ker, "same"), int(10 * fs))
         j0, j1 = int(s0), int(min(s0 + seg, n1))
         Lc, rc, rc0 = best_lag(act[j0:j1], ind[j0:j1], 120) if j1 - j0 > 300 and ind[j0:j1].std() > 0 else (np.nan,) * 3
         rows.append(dict(session=session, unit=unit, seg_start_s=s0, n_ref_steps=len(k), fine_lag_s=Lf / fs, fine_r=rf,
-                         fine_r0=rf0, coarse_lag_s=Lc, coarse_r=rc, coarse_r0=rc0))
+                         fine_r0=rf0, mid_lag_s=Lm / fs, mid_r=rm, mid_r0=rm0, coarse_lag_s=Lc, coarse_r=rc, coarse_r0=rc0))
     return rows
 
 
@@ -276,11 +280,60 @@ def run_participant(a, cohort, pid, models):
 
 
 # ------------------------------------------------------------------------------------------------------- summarise
+def icc21(x, y):
+    """ICC(2,1), two-way random effects, absolute agreement, single measure."""
+    d = np.column_stack([x, y]).astype(float)
+    d = d[np.isfinite(d).all(axis=1)]
+    n, k = d.shape
+    if n < 3:
+        return np.nan
+    gm = d.mean()
+    msr = k * ((d.mean(axis=1) - gm) ** 2).sum() / (n - 1)
+    msc = n * ((d.mean(axis=0) - gm) ** 2).sum() / (k - 1)
+    sse = ((d - d.mean(axis=1, keepdims=True) - d.mean(axis=0, keepdims=True) + gm) ** 2).sum()
+    mse = sse / ((n - 1) * (k - 1))
+    return (msr - mse) / (msr + (k - 1) * mse + k * (msc - mse) / n)
+
+
+def detection_table(pp, session="free_living", system="INDIP"):
+    """Per participant x model: 1 s epochs; reference walking = >= 50 % inside a CWP bout, not walking = no bout of any
+    level within 2 s; method walking = >= 1 step (probability mass) in the centred 3 s neighbourhood."""
+    rows = []
+    for f in sorted(pp.glob("*_epochs.npz")):
+        if "_stepcount_" in f.name:
+            continue
+        cohort, pid = f.name.split("_")[:2]
+        z = np.load(f)
+        units = sorted({k.split("|")[1] for k in z.files if k.startswith(session + "|")})
+        acc = {}
+        for u in units:
+            pre = f"{session}|{u}|"
+            if pre + f"{system}|cov" not in z.files:
+                continue
+            walk = z[pre + f"{system}|cov"].astype(float) >= 0.5
+            rest = ~z[pre + f"{system}|any"]
+            for k in z.files:
+                if not k.startswith(pre + "mass|"):
+                    continue
+                m = k.split("|")[-1]
+                mm = np.convolve(z[k].astype(float), np.ones(3), "same") >= 1.0
+                tp, fn = int((mm & walk).sum()), int((~mm & walk).sum())
+                tn, fp = int((~mm & rest).sum()), int((mm & rest).sum())
+                a = acc.setdefault(m, [0, 0, 0, 0])
+                a[0] += tp; a[1] += fn; a[2] += tn; a[3] += fp
+        for m, (tp, fn, tn, fp) in acc.items():
+            se, sp = tp / max(1, tp + fn), tn / max(1, tn + fp)
+            rows.append(dict(cohort=cohort, id=pid, model=m, sens=se, spec=sp, bal_acc=(se + sp) / 2,
+                             walk_s=tp + fn, rest_s=tn + fp))
+    return pd.DataFrame(rows)
+
+
 def summarise(a):
     pp = a.out / "per_participant"
     cat = lambda n: pd.concat([read(f) for f in sorted(pp.glob(f"*_{n}.csv.gz"))], ignore_index=True)  # noqa: E731
     units, bouts, align = cat("units"), cat("bouts"), cat("align")
-    meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json"))])
+    meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json"))
+                         if "_stepcount_" not in f.name and "_walking_" not in f.name])   # comparators write their own
     meta["id"] = meta["id"].astype(str)
     for df in (units, bouts, align):
         df["id"] = df["id"].astype(str)
@@ -288,17 +341,28 @@ def summarise(a):
 
     # participant totals: free living vs INDIP, lab vs INDIP and vs Stereophoto
     part = units.groupby(["session", "system", "model", "in_training_tvs_lab", "cohort", "id"], as_index=False)[
-        ["ref_steps", "mass_in", "peaks_in", "mass_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
+        ["ref_steps", "mass_in", "peaks_in", "mass_out", "peaks_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
     part = part[part.ref_steps > 0].merge(meta[["id", "wrist", "walking_aid"]], on="id", how="left")
     for k in ("mass_in", "peaks_in"):
         part[f"pe_{k}"] = 100 * (part[k] / part.ref_steps - 1)
         part[f"ape_{k}"] = part[f"pe_{k}"].abs()
     part["out_steps_per_h"] = part.mass_out / (part.out_s / 3600).clip(lower=1e-6)
+    part["out_peaks_per_h"] = part.peaks_out / (part.out_s / 3600).clip(lower=1e-6)
     part.to_csv(a.out / "summary_participants.csv", index=False)
     g = part.groupby(["session", "system", "model", "in_training_tvs_lab"])
     s = g.agg(n=("id", "nunique"), MAPE=("ape_mass_in", "mean"), MPE=("pe_mass_in", "mean"),
-              MAPE_peaks=("ape_peaks_in", "mean"), out_steps_per_h=("out_steps_per_h", "median")).reset_index()
+              MAPE_peaks=("ape_peaks_in", "mean"), MPE_peaks=("pe_peaks_in", "mean"),
+              out_steps_per_h=("out_steps_per_h", "median"), out_peaks_per_h=("out_peaks_per_h", "median")).reset_index()
     s.to_csv(a.out / "summary_models.csv", index=False)
+    agree = []
+    for (ses, sysn, model), d in part.groupby(["session", "system", "model"]):
+        diff = d.mass_in - d.ref_steps
+        agree.append(dict(session=ses, system=sysn, model=model, n=len(d), icc21=icc21(d.mass_in, d.ref_steps),
+                          ba_bias=diff.mean(), ba_loa_lo=diff.mean() - 1.96 * diff.std(), ba_loa_hi=diff.mean() + 1.96 * diff.std()))
+    agree = pd.DataFrame(agree)
+    agree.to_csv(a.out / "summary_agreement.csv", index=False)
+    det = detection_table(pp)
+    det.to_csv(a.out / "summary_detection.csv", index=False)
     coh = part.groupby(["session", "system", "model", "cohort"]).ape_mass_in.mean().unstack()
     coh.to_csv(a.out / "summary_by_cohort.csv")
 
@@ -311,18 +375,24 @@ def summarise(a):
         cad_bias=("cad_err", "median"), cad_mae=("cad_err", lambda x: x.abs().median()), plv=("plv", "median")).reset_index()
     bs["pe"] = 100 * (bs.mass / bs.ref - 1)
     bs.to_csv(a.out / "summary_bouts.csv", index=False)
+    align = align[align.n_ref_steps >= 100]          # fewer steps: the lag estimates are noise (see the spec)
     al = align.groupby(["session"]).agg(segments=("fine_lag_s", "size"), fine_lag_median=("fine_lag_s", "median"),
                                         fine_lag_iqr=("fine_lag_s", lambda x: x.quantile(.75) - x.quantile(.25)),
-                                        fine_r=("fine_r", "median"), coarse_lag_median=("coarse_lag_s", "median"),
+                                        fine_r=("fine_r", "median"), mid_lag_median=("mid_lag_s", "median"),
+                                        mid_abs_gt1=("mid_lag_s", lambda x: float((x.abs() > 1).mean())),
+                                        coarse_lag_median=("coarse_lag_s", "median"),
                                         coarse_abs_gt5=("coarse_lag_s", lambda x: float((x.abs() > 5).mean())))
+    al.to_csv(a.out / "summary_align.csv")
     drift = align[align.session == "free_living"].groupby(["cohort", "id", "unit"]).apply(
-        lambda d: np.polyfit(d.seg_start_s / 3600, d.fine_lag_s, 1)[0] if len(d) >= 3 else np.nan).rename("drift_s_per_h")
+        lambda d: np.polyfit(d.seg_start_s / 3600, d.mid_lag_s, 1)[0] if len(d) >= 3 else np.nan).rename("drift_s_per_h")
     drift.reset_index().to_csv(a.out / "summary_drift.csv", index=False)
     pd.set_option("display.width", 220)
     L += ["", "=== clock alignment (lag of the wrist stream vs INDIP; + = wrist late) ===", al.round(3).to_string(),
           f"free-living drift, s per hour: median {drift.median():.3f}, |drift| > 0.1 s/h in {(drift.abs() > 0.1).mean():.0%} of units",
           "", "=== participant level (count inside CWP bouts; MAPE %, mean over participants) ===",
-          s.round(1).to_string(index=False), "", "=== by cohort, MAPE % ===", coh.round(1).to_string(),
+          s.round(1).to_string(index=False), "", "=== agreement of participant totals (free living / lab) ===",
+          agree.round(2).to_string(index=False), "", "=== walking detection, 1 s epochs (free living, INDIP) ===",
+          det.groupby("model")[["sens", "spec", "bal_acc"]].mean().round(3).to_string(), "", "=== by cohort, MAPE % ===", coh.round(1).to_string(),
           "", "=== bouts by duration ===", bs.round(2).to_string(index=False)]
     (a.out / "summary.txt").write_text("\n".join(L) + "\n")
     print("\n".join(L))

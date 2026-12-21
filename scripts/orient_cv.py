@@ -8,6 +8,12 @@ Protocols (--protocol, may list several):
         training, so its running numbers are expected to fail for every arm.
   full  train once on all three cohorts and save the model (for analysis/orient_external.py, which scores the
         Mobilise-D right-wrist person under all rotations).
+  loco_clin  with tvs / tvs_fl in --cohorts: hold out one Mobilise-D clinical cohort (CHF, COPD, HA, MS, PD, PFF) -- all of
+        its participants' TVS lab and free-living records -- and train on everything else (generalisation across populations).
+
+  Free-living TVS (cohort tvs_fl, scripts/tvs_records.load_tvs_fl_records): walking segments around the INDIP bouts.
+  python scripts/orient_cv.py --protocol cv loco_clin --arms xyz_place16 xyz_vm_mirror --cohorts clemson oxwalk marea tvs tvs_fl \
+      --tag orient_fl --rot_eval 0
 
   python scripts/orient_cv.py --device cuda:0 --protocol cv full --arms xyz_place8 xyz_place16 --cohorts clemson oxwalk marea tvs --tag orient_fuller --rot_eval 0
   python scripts/orient_cv.py --device cuda:0 --protocol cv loco full --arms xyz xyz_rot vm xyz_vm_drop xyz_vm_rot
@@ -32,23 +38,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import _fit_common as fc  # noqa: E402
 from cv_with_marea import load_all  # noqa: E402  (same loaders as the CV)
-from tvs_records import load_tvs_records, train_view  # noqa: E402
+from tvs_records import load_tvs_fl_records, load_tvs_records, train_view  # noqa: E402
 from step_counting.clemson.code.losses import AdaptiveHybridLoss  # noqa: E402
 from step_counting.clemson.code.model import StepSeqNet  # noqa: E402
 from step_counting.clemson.code.train_utils import encode_subject_ids, set_deterministic  # noqa: E402
 from step_counting.orient_model import (ARMS, FS, H, SPW, OrientDataset, fit_ranges, make_train_arrays,  # noqa: E402
                                         n_channels, save_run_config, score_records)
 
-ALL_COHORTS = ("clemson", "oxwalk", "marea", "tvs")
+ALL_COHORTS = ("clemson", "oxwalk", "marea", "tvs", "tvs_fl")
+CLIN = ("CHF", "COPD", "HA", "MS", "PD", "PFF")
 
 
 def make_folds(records, k, seed, cohorts):
     """Participants shuffled within each cohort (in this order) and dealt round-robin into k folds. With the first three cohorts this is
-    identical to scripts/cv_with_marea.py's folds; tvs is appended last so it does not change them."""
+    identical to scripts/cv_with_marea.py's folds; tvs is appended last so it does not change them. A subject already
+    assigned (a TVS participant's lab records) keeps its fold for its other records (free living), so the same person is
+    never on both sides of a split."""
     rng = np.random.RandomState(seed)
     fold_of = {}
     for cohort in cohorts:
-        subs = sorted({r["subject"] for r in records if r["cohort"] == cohort})
+        subs = sorted({r["subject"] for r in records if r["cohort"] == cohort} - set(fold_of))
         rng.shuffle(subs)
         for i, sub in enumerate(subs):
             fold_of[sub] = i % k
@@ -92,7 +101,7 @@ def run_split(protocol, split, arm, train, test, a, device):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--device", default="cuda:0")
-    p.add_argument("--protocol", nargs="+", default=["cv", "loco", "full"], choices=["cv", "loco", "full"])
+    p.add_argument("--protocol", nargs="+", default=["cv", "loco", "full"], choices=["cv", "loco", "full", "loco_clin"])
     p.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--only_split", default=None, help="e.g. fold0, oxwalk, full")
@@ -112,6 +121,12 @@ def main():
     records = load_all()
     if "tvs" in a.cohorts:
         records = records + load_tvs_records()
+    if "tvs_fl" in a.cohorts:
+        records = records + load_tvs_fl_records()
+    clin_of = {r["subject"]: r["clin"] for r in records if r.get("clin")}
+    for r in records:                                  # lab TVS records carry no clinical cohort; take it from free living
+        if r["cohort"] == "tvs" and r["subject"] in clin_of:
+            r["clin"] = clin_of[r["subject"]]
     records = [r for r in records if r["cohort"] in a.cohorts]
     fold_of = make_folds(records, a.folds, a.seed, [c for c in ALL_COHORTS if c in a.cohorts])
     cohorts = [c for c in ALL_COHORTS if c in a.cohorts]
@@ -122,6 +137,9 @@ def main():
                                    [r for r in records if fold_of[r["subject"]] == k]) for k in range(a.folds)}
         elif protocol == "loco":
             splits = {c: ([r for r in records if r["cohort"] != c], [r for r in records if r["cohort"] == c]) for c in cohorts}
+        elif protocol == "loco_clin":
+            splits = {f"clin_{c}": ([r for r in records if r.get("clin") != c], [r for r in records if r.get("clin") == c])
+                      for c in CLIN if any(r.get("clin") == c for r in records)}
         else:
             splits = {"full": (records, [])}
         for split, (train, test) in splits.items():

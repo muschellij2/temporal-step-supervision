@@ -210,7 +210,7 @@ def score_records(model, records, arm, ranges, device, rot_ids, tag):
                     mass, mass_all = float((p * r["mask"]).sum() / LABEL_WIDTH), float(p.sum() / LABEL_WIDTH)
                 else:
                     mass = count_windows(model, wins, arm, vmins, vmaxs, device, len(r["xyz"]), mode); mass_all = mass
-                rows.append(dict(**tag, arm=arm, mode=mode, rot=int(rid), cohort=r.get("cohort", ""),
+                rows.append(dict(**tag, arm=arm, mode=mode, rot=int(rid), cohort=r.get("cohort", ""), clin=r.get("clin", ""),
                                  subject=r["subject"], activity=r["condition"], duration_s=len(r["xyz"]) / FS,
                                  true=len(r["events"]), mass=mass, mass_all=mass_all))
     return rows

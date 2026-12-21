@@ -49,9 +49,84 @@ def load_tvs_records(root=ROOT / "data/mobilised_tvs", tests=range(4, 12)):
 
 
 def train_view(r):
-    """Cropped, short-record-friendly copy for training (no-op for the other cohorts)."""
+    """Cropped, short-record-friendly copy for training (no-op for the other cohorts). Free-living TVS segments
+    (load_tvs_fl_records) are already cropped; they train on train_events (CWP + MicroWB steps)."""
+    if r.get("train_events") is not None:
+        return dict(r, events=r["train_events"], allow_short=True, mask=None, span=None)
     if r.get("span") is None:
         return r
     s0, e1 = r["span"]
     ev = r["events"]
     return dict(r, xyz=r["xyz"][s0:e1], events=ev[(ev >= s0) & (ev < e1)] - s0, length=e1 - s0, allow_short=True, mask=None, span=None)
+
+
+# ------------------------------------------------------------------------------------------------ free living
+FL_GAP_S, FL_EDGE_S = 10.0, 2.0
+
+
+def load_tvs_fl_records(root=ROOT / "data/tvs", session="free_living", cache=ROOT / "analysis/cache/tvs_fl_records.pkl"):
+    """Mobilise-D TVS free-living walking as records (from scripts/reduce_mobilised_tvs.py output, data/tvs).
+
+    INDIP ContinuousWalkingPeriod bouts closer than FL_GAP_S are merged into one segment, cut with FL_EDGE_S on each side,
+    so every record is a stretch of free living around reference walking. Per record:
+      events        CWP initial contacts (TEST reference; mask = CWP bouts padded by BOUT_PAD_S, as in the lab records)
+      train_events  CWP + MicroWB initial contacts (training labels: short bouts between CWPs are steps too, so they are
+                    not trained as 'no step')
+      subject 'tvs_<id>' (the same subject id as the lab records, so a participant's lab and free-living data are always
+      in the same fold), cohort 'tvs_fl', clin = clinical cohort (CHF, COPD, HA, MS, PD, PFF), wrist 'left'/'right'.
+    Cached as a pickle (several minutes to build from 108 x 2.5 h of 100 Hz csv)."""
+    import pickle
+    cache = Path(cache)
+    if cache.exists():
+        return pickle.loads(cache.read_bytes())
+    recs = []
+    for clin in ("CHF", "COPD", "HA", "MS", "PD", "PFF"):
+        for pdir in sorted((Path(root) / clin).glob("*")):
+            d = pdir / session
+            try:
+                w = pd.read_csv(d / "wrist.csv.gz")
+                wb, ics = pd.read_csv(d / "wb.csv.gz"), pd.read_csv(d / "ics.csv.gz")
+            except (FileNotFoundError, pd.errors.EmptyDataError):
+                continue
+            info = pd.read_csv(pdir / "info.csv").iloc[0]
+            side = "right" if "Right" in str(info.get("wrist", "")) else "left"
+            wb, ics = wb[wb.system == "INDIP"], ics[ics.system == "INDIP"]
+            for unit, wu in w.groupby("unit", sort=False):
+                t = wu.time_s.to_numpy(float)
+                cw = wb[(wb.unit == unit) & (wb.level == "ContinuousWalkingPeriod")].sort_values("start_s")
+                if cw.empty:
+                    continue
+                segs, cur = [], [cw.start_s.iloc[0], cw.end_s.iloc[0]]
+                for a, b in zip(cw.start_s.iloc[1:], cw.end_s.iloc[1:]):
+                    if a - cur[1] <= FL_GAP_S:
+                        cur[1] = max(cur[1], b)
+                    else:
+                        segs.append(cur); cur = [a, b]
+                segs.append(cur)
+                xyz_all = wu[["x", "y", "z"]].to_numpy(float)
+                ic_u = ics[ics.unit == unit]
+                for k, (a, b) in enumerate(segs):
+                    s0, s1 = a - FL_EDGE_S, b + FL_EDGE_S
+                    grid = np.arange(s0, s1, 0.01)
+                    if grid[0] < t[0] or grid[-1] > t[-1]:
+                        grid = grid[(grid >= t[0]) & (grid <= t[-1])]
+                    if len(grid) < 200:
+                        continue
+                    raw = np.column_stack([np.interp(grid, t, xyz_all[:, j]) for j in range(3)])
+                    x = preprocess_xyz(resample_xyz(raw, 100.0, FS).astype(np.float32), FS, "gravity_only")
+                    g0 = grid[0]
+                    tt = g0 + np.arange(len(x)) / FS
+                    to_idx = lambda v: np.unique(np.clip(np.round((v - g0) * FS).astype(np.int64), 0, len(x) - 1))  # noqa: E731
+                    e_cwp = ic_u[(ic_u.level == "ContinuousWalkingPeriod") & ic_u.time_s.between(g0, tt[-1])].time_s.to_numpy()
+                    e_all = ic_u[ic_u.time_s.between(g0, tt[-1])].time_s.to_numpy()
+                    in_seg = cw[(cw.end_s >= g0) & (cw.start_s <= tt[-1])]
+                    mask = np.zeros(len(x), bool)
+                    for ba, bb in zip(in_seg.start_s, in_seg.end_s):
+                        mask |= (tt >= ba - BOUT_PAD_S) & (tt <= bb + BOUT_PAD_S)
+                    recs.append(dict(subject=f"tvs_{pdir.name}", condition=f"{unit}_seg{k:03d}", sensor="wrist", xyz=x,
+                                     events=to_idx(e_cwp), train_events=to_idx(e_all), length=len(x), source=str(d),
+                                     cohort="tvs_fl", clin=clin, wrist=side, mask=mask, span=None))
+            print(f"tvs_fl {clin} {pdir.name}: {sum(r['subject'] == f'tvs_{pdir.name}' for r in recs)} segments", flush=True)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(pickle.dumps(recs))
+    return recs

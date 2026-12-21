@@ -69,6 +69,33 @@ list(
   tar_target(tab_fuller_main, tab_fuller(fuller)),
   tar_target(fig_fuller_main, fig_fuller(fuller)),
 
+  # ---- original authors' released weights (parity, MAREA, TVS lab)
+  tar_target(stamp_released, input_stamp(file.path(CACHE, c("released_parity.csv", "marea_counts_released.csv", "orient_tvs_participants_released.csv"))), cue = tar_cue("always")),
+  tar_target(released,       load_released(stamp_released)),
+  tar_target(tab_rel_held,   tab_released_heldout(released, cv)),
+  tar_target(tab_rel_marea,  tab_released_marea(released)),
+  tar_target(tab_rel_tvs,    tab_released_tvs(released)),
+  tar_target(tab_rel_folds,  tab_released_folds(released)),
+
+  # ---- running segmentation (analysis/marea_segmentation.py over the CV probabilities + label-width/fs ablation)
+  tar_target(stamp_seg,      input_stamp(file.path(CACHE, "marea_segmentation_summary.csv")), cue = tar_cue("always")),
+  tar_target(seg,            load_seg(stamp_seg)),
+  tar_target(tab_seg_main,   tab_seg(seg)),
+  tar_target(tab_seg_zs,     tab_seg_zero_shot(seg)),
+
+  # ---- Mobilise-D TVS free-living benchmark (analysis/tvs_eval.py --summarise) and training with TVS free living
+  tar_target(stamp_fl,       glob_stamp(file.path(CACHE, "tvs_eval"), "^summary_.*\\.csv$"), cue = tar_cue("always")),
+  tar_target(fl,             load_fl(stamp_fl)),
+  tar_target(tab_fl_main,    tab_fl_models(fl)),
+  tar_target(tab_fl_peaks,   tab_fl_models(fl, count = "peaks_in")),
+  tar_target(tab_fl_coh,     tab_fl_cohort(fl)),
+  tar_target(tab_fl_bout,    tab_fl_bouts(fl)),
+  tar_target(tab_lab_ref,    tab_lab_refs(fl)),
+  tar_target(stamp_orient_fl, glob_stamp(file.path(CACHE, "orient_fl"), "\\.csv$"), cue = tar_cue("always")),
+  tar_target(orient_fl,      load_orient_fl(stamp_orient_fl)),
+  tar_target(tab_orient_fl_main, tab_orient_fl(orient_fl)),
+  tar_target(vals2, make_vals2(tab_rel_held, tab_rel_marea, tab_rel_tvs, tab_seg_main, tab_seg_zs, tab_fl_main, tab_lab_ref, tab_orient_fl_main)),
+
   # ---- bookkeeping + scalars for inline prose
   tar_target(tab_status_main, tab_status(stamp_marea, stamp_koffman, stamp_cv, stamp_manifest, stamp_tvs,
                                          glob_stamp(file.path(CACHE, "orient"), "^cv_.*\\.csv$"),
