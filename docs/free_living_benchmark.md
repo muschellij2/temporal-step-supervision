@@ -133,8 +133,67 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | ElderNet | `analysis/eldernet_tvs.py` (`analysis/eldernet_tvs.sh`) |
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
+| headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
 Stereophoto vs methods; detection; alignment QC. Figures: participant APE by method and cohort; Bland-Altman for the best
 tier-A/B/C methods; cadence error by bout duration.
+
+## 10. What this benchmark contributes, and what it is upstream of
+
+### The contribution
+
+The measured object is not a method, it is **an endpoint**. Steps inside reference bouts and steps over the whole
+recording rank the same models, on the same data, in opposite orders, and the gap is large: the best model on the
+pre-registered in-bout endpoint is the worst on whole-recording totals by a factor of five. The in-bout endpoint has no
+false-positive term, so it pays a detector for steps emitted in the 215 of 251 free-living hours the reference calls
+non-walking. Most published free-living wrist validations use a bout-restricted reference, so a ranking from one is not
+transportable to a deployment that counts whole days.
+
+What is genuinely new here is the magnitude, with CIs, on a clinical free-living dataset with an independent foot-worn
+reference -- and the corollary that **training on free-living data does not fix it and can make it worse**: tier E was
+trained on free-living data from these very cohorts and has the largest whole-recording error of anything tested,
+because what it learned was to fire liberally. The ElderNet null points the same way: a model fine-tuned on this dataset
+is not significantly better than off-the-shelf stepcount on whole-recording totals.
+
+Supporting, and weaker: no augmentation arm helps and four hurt significantly (a pre-registered negative result against
+common practice in wrist IMU work); MicroWB nests inside CWP in this dataset, which anyone reusing TVS needs to know.
+
+The honest limits belong next to the claim. 100 participants at ~2.5 h each -- not full days; one dataset, one reference
+system, almost all left wrist; 40% of units alignment-flagged (rankings survive sensitivity (i), but it is a lot); and
+the headline comparison is confounded, since tier E differs from stepcount in in-domain training data *and* free-living
+training data at once, so the in-bout win cannot be attributed to either. The whole-recording endpoint carries its own
+opposite bias -- it charges a model for out-of-bout steps that may be walking INDIP missed -- which the coverage check
+bounds at 9.9% of out-of-bout seconds without eliminating.
+
+So the defensible claim is **not** "stepcount is the best wrist step counter". It is that no single scalar ranks these
+models, because their error profiles differ qualitatively: equal balanced accuracy (.847 vs .849), opposite
+sensitivity/specificity trades. Report sensitivity, specificity and whole-recording totals; never bout-restricted MAPE
+alone.
+
+### What it is upstream of: the gaitquality (NHANES) analysis
+
+`/dcs05/ciprian/smart/nhanes_80hz` runs **the same OxWearables stepcount models** benchmarked here as tier C
+(`stepcount_models/ssl-20230208.joblib.lzma`, `rf-20230713.joblib.lzma`), and `code/R/07_gaitquality_mortality.R` adds
+their daily step totals to `coxph` / `svycoxph` mortality models. This benchmark is therefore the measurement-validation
+study for that exposure, and two things follow.
+
+**The scientific pitfall.** NHANES has no reference bouts, so every step count there is necessarily a whole-recording
+total -- the endpoint on which this benchmark says stepcount SSL is the best available model, and on which the model
+that wins the in-bout endpoint is catastrophically wrong. Selecting a counter on in-bout MAPE and deploying it on NHANES
+would import a systematic overcount into the exposure. That error is **differential, not a constant scale factor**: it
+is driven by non-walking arm movement, which varies with health and activity, so it would bias the exposure-mortality
+association rather than merely attenuate it. Two concrete consequences for that analysis: prefer **SSL over RF** (RF is
+worse on both endpoints here -- 34.0 vs 28.4 in-bout, 25.9 vs 21.7 whole-recording, and `07_gaitquality_mortality.R`
+currently prefers RF), and carry the whole-recording bias (MPE about -13%, a systematic undercount) into the
+sensitivity analysis rather than treating the counts as unbiased.
+
+**The operational pitfall.** Both projects run as large Slurm arrays under one user, and JHPCE caps per *user*, not per
+project: the `shared` QOS allows `cpu=400, mem=2.50T`, and only the `normal` QOS is held, so there is no second pool.
+This bit twice on 2026-12-22. First `QOSMaxMemoryPerUser`: a ~151-job array at 17 G each reserved the full 2.50 T and
+the TVS summarise could not start at all (worked around by rsyncing `per_participant/` down and summarising locally).
+Then `QOSMaxCpuPerUserLimit`: 23 `metron-*` jobs at 16 cpus each held 368 of the 400-cpu cap, leaving 214 of 216
+stepcount tasks pending. Neither failed loudly -- jobs simply sat in `PENDING` with a reason string nobody reads. Check
+`squeue -u $USER -h -t PENDING -o "%j %r" | sort | uniq -c` before concluding a TVS array is stuck, and stagger the two
+projects' arrays rather than running both at full width.
