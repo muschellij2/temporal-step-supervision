@@ -20,7 +20,8 @@ import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
-from tvs_eval import CWP, FS_IN, PAD_S, REF_LEVELS, inside, participants, plv, read, ref_epochs, uniform  # noqa: E402
+from tvs_eval import (CWP, FS_IN, PAD_S, REF_LEVELS, inside, merge_spans, participants, plv, read,  # noqa: E402
+                      ref_epochs, uniform)
 
 MODEL_FILES = {"ssl": "ssl-20230208.joblib.lzma", "rf": "20230713.joblib.lzma"}
 
@@ -96,9 +97,9 @@ def main():
             for sysn in sorted(wbu.system.unique()):               # same 1 s grid as tvs_eval.score_unit
                 cws = wbu[(wbu.system == sysn) & wbu.level.isin(levels)].sort_values("start_s")
                 alls = wbu[wbu.system == sysn]
-                ics_s = np.sort(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float))
-                for k, v in ref_epochs(t0, n_sec, esec, list(zip(cws.start_s, cws.end_s)),
-                                       list(zip(alls.start_s, alls.end_s)), ics_s).items():
+                ics_s = np.unique(np.round(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float), 3))
+                for k, v in ref_epochs(t0, n_sec, esec, merge_spans(zip(cws.start_s, cws.end_s)),
+                                       merge_spans(zip(alls.start_s, alls.end_s)), ics_s).items():
                     ep[f"{sysn}|{k}"] = v
             for mt, model in models.items():
                 st = np.sort(step_times(model, mt, t0, xyz))
@@ -106,16 +107,16 @@ def main():
                 # step times are discrete events, so the per-second "mass" is simply how many fall in the second
                 ep[f"mass|{name}"] = np.histogram(st - t0, np.arange(n_sec + 1))[0].astype(np.float16)
                 for sysn in sorted(wbu.system.unique()):
-                    cw = wbu[(wbu.system == sysn) & wbu.level.isin(levels)]
-                    spans, any_spans = list(zip(cw.start_s, cw.end_s)), list(zip(wbu[wbu.system == sysn].start_s,
-                                                                                 wbu[wbu.system == sysn].end_s))
-                    ic_t = np.sort(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float))
+                    cw = wbu[(wbu.system == sysn) & wbu.level.isin(levels)].drop_duplicates(["start_s", "end_s"])
+                    spans = merge_spans(zip(cw.start_s, cw.end_s))                 # the levels nest; see merge_spans
+                    any_spans = merge_spans(zip(wbu[wbu.system == sysn].start_s, wbu[wbu.system == sysn].end_s))
+                    ic_t = np.unique(np.round(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float), 3))
                     tm = t0 + np.arange(int(dur * 15)) / 15
                     out_s = float((~inside(tm, any_spans)).sum() / 15)
                     n_in, n_out = int(inside(st, spans).sum()), int((~inside(st, any_spans)).sum())
                     units.append(dict(cohort=cohort, id=pid, session=session, unit=unit, system=sysn, model=name,
                                       in_training_tvs_lab=False, duration_s=dur, n_gaps=n_gaps, max_gap_s=max_gap,
-                                      bout_s=float(cw.duration.sum()), ref_steps=len(ic_t), mass_in=n_in, mass_out=n_out,
+                                      bout_s=float(sum(b - a for a, b in spans)), ref_steps=len(ic_t), mass_in=n_in, mass_out=n_out,
                                       mass_all=len(st), peaks_in=n_in, peaks_out=n_out, out_s=out_s))
                     for b in cw.itertuples():
                         sb = st[(st >= b.start_s - PAD_S) & (st <= b.end_s + PAD_S)]
