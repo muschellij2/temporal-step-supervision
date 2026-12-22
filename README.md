@@ -243,6 +243,7 @@ both sessions, INDIP + Stereophoto).
 sbatch analysis/tvs_eval.sh            # every model, free living vs INDIP + lab vs INDIP/Stereophoto + clock alignment (CPU array)
 sbatch analysis/stepcount_tvs.sh       # stepcount SSL/RF, same schema
 sbatch analysis/eldernet_tvs.sh        # ElderNet (fine-tuned on TVS: in sample, reported separately)
+sbatch analysis/eldernet_tvs_eval.sh   # ElderNet in the same schema (eldernet, eldernet_windows), flagged in-sample
 python analysis/tvs_eval.py --summarise
 # training with TVS free living (cohort tvs_fl): 5-fold CV + leave-one-clinical-cohort-out
 bash scripts/slurm/submit_gpu.sh scripts/slurm/orient_fl.sbatch   # see the header for the record-cache job to run first
