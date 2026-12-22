@@ -96,7 +96,9 @@ def main():
            (("d_all", "lo_all", "hi_all"), WHOLE, None, +0.16)],
           "B  Difference vs stepcount SSL (paired)", "MAPE difference (pp);  < 0 = better", zero=True)
     axes[1].set_yticklabels([])
-    axes[0].legend(frameon=False, fontsize=8.5, loc="lower right", labelcolor=TEXT)
+    leg = axes[0].legend(fontsize=8.5, loc="lower right", labelcolor=TEXT, framealpha=1.0,
+                         facecolor=SURFACE, edgecolor="none")
+    leg.set_zorder(5)
     fig.text(0.008, 0.015, "*  trained on these participants' data (not an independent comparison).  "
                            "n = 100 free-living participants, INDIP reference, B = 2000 participant resamples.",
              fontsize=7.5, color=MUTED)
