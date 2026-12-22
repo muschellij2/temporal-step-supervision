@@ -110,12 +110,14 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
   primary endpoint, and this repeat was added only after the whole-recording result showed the primary endpoint charges
   nothing for steps outside the reference bouts. It is reported beside the registered table, never in place of it, and
   the two corrections are kept separate.
-* **(ii) is a null by construction, established 2026-12-22.** The levels nest: a ContinuousWalkingPeriod groups consecutive
+* **(ii) is a null, established 2026-12-22 by construction and then confirmed by running it.** The levels nest: a ContinuousWalkingPeriod groups consecutive
   MicroWB bouts, so every MicroWB interval lies inside a CWP one and most repeat it exactly. Over the 100 free-living
   participants the union of the two levels is 34.9384 h / 190,063 ICs against CWP's 34.9384 h / 190,071 ICs, so the
   reference does not move; MicroWB alone would be a *smaller* reference (32.7 h / 179,407 ICs), not a larger one. The
   analysis was written expecting MicroWB to add short bouts that CWP misses, which this dataset does not do. It is still
-  run, and reported as a null.
+  run, and reported as a null: scoring the whole benchmark against CWP u MicroWB reproduces the primary tables to within
+  0.06 percentage points of MAPE (non-deterministic float summation across runs, not a difference in the reference),
+  with reference totals identical to the step -- 190,063 ICs and 34.94 h in both.
 
 ## 8. Leakage rules
 
@@ -157,8 +159,26 @@ trained on free-living data from these very cohorts and has the largest whole-re
 because what it learned was to fire liberally. The ElderNet null points the same way: a model fine-tuned on this dataset
 is not significantly better than off-the-shelf stepcount on whole-recording totals.
 
-Supporting, and weaker: no augmentation arm helps and four hurt significantly (a pre-registered negative result against
-common practice in wrist IMU work); MicroWB nests inside CWP in this dataset, which anyone reusing TVS needs to know.
+Supporting, and weaker: MicroWB nests inside CWP in this dataset, which anyone reusing TVS needs to know.
+
+**The endpoint dependence is not confined to the headline.** Running the same families on the whole-recording endpoint
+(unregistered, see above) shows two conclusions that looked like method facts are endpoint facts:
+
+* *Augmentation.* On the registered endpoint no arm helps and four hurt significantly -- mirror +11.4, rot +11.0,
+  place16 +5.2, place8 +3.7. On the whole recording, mirror and rot are **not** significant (-3.0 and -3.6, Holm
+  p = 1.000) and place8 significantly **helps** (-6.1, Holm p = 0.048). The mechanism is the same one as the headline:
+  mirror and rot make a model conservative (sens .50, spec .98), which the in-bout endpoint punishes as missed steps
+  and the whole-recording endpoint rewards as avoided false positives. Do not report "augmentation hurts" unqualified.
+* *Tier E.* The reversal is confined to the raw `xyz` arms: +63.4 [46.2, 87.6] against tier A on the whole recording,
+  against -22.8 on the in-bout endpoint. The `place16` and `vm_mirror` tier E arms do not reverse significantly
+  (-11.6 Holm p = 0.420; -11.8 Holm p = 0.098; +0.5 and -1.8, both p = 1.000). The collapse is a property of the
+  unaugmented free-living-trained model, not of tier E as a class.
+
+The whole-recording endpoint is also **markedly noisier**: stepcount_ssl vs all3 is -13.7 [-17.2, -10.0] in-bout but
+-18.2 [-35.1, -5.6] on the whole recording, and stepcount_rf, significant in-bout, is not on the whole recording
+(-14.0 [-33.3, +0.1]). Out-of-bout false positives vary far more between participants than in-bout counts do, so the
+unregistered table has less power despite larger effects. It is a corrective to the registered table, not a better
+version of it.
 
 The honest limits belong next to the claim. 100 participants at ~2.5 h each -- not full days; one dataset, one reference
 system, almost all left wrist; 40% of units alignment-flagged (rankings survive sensitivity (i), but it is a lot); and
