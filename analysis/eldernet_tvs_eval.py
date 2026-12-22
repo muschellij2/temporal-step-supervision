@@ -12,8 +12,8 @@ There are no step events, so peaks_* equal mass_* and plv is missing.
   eldernet          gaitquality end to end: detected windows -> seconds -> bouts (merge gap 3 s, >= 10 s) -> per bout
                     round(median(round(step_count) / 10) * duration), as gaitquality's bout_features, spread evenly
                     over the bout. Steps outside bouts >= 10 s are not counted, by design.
-  eldernet_windows  no bout rule: second s gets the mean over the windows covering it of
-                    detected x round(step_count) / 10. Separates detection + counting from gaitquality's 10-s bout rule.
+  eldernet_windows  no bout rule: second s gets the mean of round(step_count) / 10 over the DETECTED windows
+                    covering it (0 if none). Separates detection + counting from gaitquality's 10-s bout rule.
 Free living uses the dlgi static-window filter (Otsu threshold over the recording); lab trials are too short for
 the threshold, so the filter is off there (as in analysis/eldernet_tvs.py).
 
@@ -48,11 +48,12 @@ def rates(gp, models, s, acc):
     steps = np.zeros(n_win)
     if n_win:
         steps = np.round(gp._predict(models["step_count"], windows, dev, int(s["batch_size"])))
-    # windows only: mean over the windows covering each second (window k covers seconds k .. k + W - 1)
+    # windows only: mean over the DETECTED windows covering each second (window k covers seconds k .. k + W - 1);
+    # dividing by every covering window would dilute each bout edge by its undetected neighbours
     num, den = np.zeros(n_sec), np.zeros(n_sec)
     for k in range(n_win):
         num[k:k + W] += det[k] * steps[k] / W
-        den[k:k + W] += 1
+        den[k:k + W] += det[k]
     r_win = np.divide(num, den, out=np.zeros(n_sec), where=den > 0)
     # end to end: gaitquality's bouts; its windows in a bout are the global windows starting at start .. end - W
     sec = gp.merge_bouts(gp.window_predictions_to_seconds(det, W), int(s["min_bout_duration_sec"]),
