@@ -20,7 +20,7 @@ import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
-from tvs_eval import CWP, FS_IN, PAD_S, inside, participants, plv, read, ref_epochs, uniform  # noqa: E402
+from tvs_eval import CWP, FS_IN, PAD_S, REF_LEVELS, inside, participants, plv, read, ref_epochs, uniform  # noqa: E402
 
 MODEL_FILES = {"ssl": "ssl-20230208.joblib.lzma", "rf": "20230713.joblib.lzma"}
 
@@ -56,6 +56,8 @@ def main():
     ap.add_argument("--task", type=int)
     ap.add_argument("--types", nargs="+", default=["ssl", "rf"])
     ap.add_argument("--device", default="cpu")
+    ap.add_argument("--ref_levels", choices=sorted(REF_LEVELS), default="cwp",
+                    help="see analysis/tvs_eval.py; a cwp_micro run needs its own --out directory")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     ps = participants(a.tvs)
@@ -73,6 +75,7 @@ def main():
         if mt == "ssl":
             m.wd.device = a.device
         models[mt] = m
+    levels = REF_LEVELS[a.ref_levels]
     units, bouts, epochs = [], [], {}
     for session in ("free_living", "lab"):
         d = a.tvs / cohort / pid / session
@@ -91,9 +94,9 @@ def main():
             esec = t0 + np.arange(n_sec)
             ep = {"t0": np.asarray(t0)}
             for sysn in sorted(wbu.system.unique()):               # same 1 s grid as tvs_eval.score_unit
-                cws = wbu[(wbu.system == sysn) & (wbu.level == CWP)].sort_values("start_s")
+                cws = wbu[(wbu.system == sysn) & wbu.level.isin(levels)].sort_values("start_s")
                 alls = wbu[wbu.system == sysn]
-                ics_s = np.sort(icu[(icu.system == sysn) & (icu.level == CWP)].time_s.to_numpy(float))
+                ics_s = np.sort(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float))
                 for k, v in ref_epochs(t0, n_sec, esec, list(zip(cws.start_s, cws.end_s)),
                                        list(zip(alls.start_s, alls.end_s)), ics_s).items():
                     ep[f"{sysn}|{k}"] = v
@@ -103,10 +106,10 @@ def main():
                 # step times are discrete events, so the per-second "mass" is simply how many fall in the second
                 ep[f"mass|{name}"] = np.histogram(st - t0, np.arange(n_sec + 1))[0].astype(np.float16)
                 for sysn in sorted(wbu.system.unique()):
-                    cw = wbu[(wbu.system == sysn) & (wbu.level == CWP)]
+                    cw = wbu[(wbu.system == sysn) & wbu.level.isin(levels)]
                     spans, any_spans = list(zip(cw.start_s, cw.end_s)), list(zip(wbu[wbu.system == sysn].start_s,
                                                                                  wbu[wbu.system == sysn].end_s))
-                    ic_t = np.sort(icu[(icu.system == sysn) & (icu.level == CWP)].time_s.to_numpy(float))
+                    ic_t = np.sort(icu[(icu.system == sysn) & icu.level.isin(levels)].time_s.to_numpy(float))
                     tm = t0 + np.arange(int(dur * 15)) / 15
                     out_s = float((~inside(tm, any_spans)).sum() / 15)
                     n_in, n_out = int(inside(st, spans).sum()), int((~inside(st, any_spans)).sum())
@@ -117,7 +120,7 @@ def main():
                     for b in cw.itertuples():
                         sb = st[(st >= b.start_s - PAD_S) & (st <= b.end_s + PAD_S)]
                         kb = ic_t[(ic_t >= b.start_s - 0.01) & (ic_t <= b.end_s + 0.01)]
-                        bouts.append(dict(cohort=cohort, id=pid, session=session, unit=unit, system=sysn, wb=b.wb,
+                        bouts.append(dict(cohort=cohort, id=pid, session=session, unit=unit, system=sysn, wb=b.wb, level=b.level,
                                           start_s=b.start_s, duration=b.duration, ref_steps=len(kb), ref_cadence=b.cadence,
                                           ref_speed=b.walking_speed, ref_stride_length=b.stride_length, model=name,
                                           in_training_tvs_lab=False, mass=len(sb), peaks=len(sb), plv=plv(sb, kb)))

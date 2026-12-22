@@ -46,6 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 COHORTS = ["CHF", "COPD", "HA", "MS", "PD", "PFF"]
 CWP, MICRO = "ContinuousWalkingPeriod", "MicroWB"
+# Which reference levels count as "walking" for the endpoint.  The protocol's primary analysis is CWP alone;
+# sensitivity analysis (ii) counts MicroWB too.  "Outside every bout" always means every level, either way.
+REF_LEVELS = {"cwp": (CWP,), "cwp_micro": (CWP, MICRO)}
 PAD_S = 0.5
 FS_IN = 100.0
 STD = ["clemson", "oxwalk", "combined", "all3", "released_clemson", "released_oxwalk"]
@@ -241,7 +244,7 @@ def ref_epochs(t0, n_sec, esec, spans, any_spans, ic_t):
             "ref_steps": np.histogram(ic_t - t0, np.arange(n_sec + 1))[0].astype(np.int16)}
 
 
-def score_unit(session, unit, w, wb, ics, models, epochs, info):
+def score_unit(session, unit, w, wb, ics, models, epochs, info, levels=(CWP,)):
     t0, xyz, n_gaps, max_gap = uniform(w)
     dur = len(xyz) / FS_IN
     probs = {}
@@ -254,9 +257,9 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info):
     esec = t0 + np.arange(n_sec)
     ep = {"t0": np.asarray(t0)}
     for sysn in systems:
-        cw = wb[(wb.system == sysn) & (wb.level == CWP)].sort_values("start_s")
+        cw = wb[(wb.system == sysn) & wb.level.isin(levels)].sort_values("start_s")
         anyb = wb[wb.system == sysn]
-        ic = ics[(ics.system == sysn) & (ics.level == CWP)]
+        ic = ics[(ics.system == sysn) & ics.level.isin(levels)]
         spans = list(zip(cw.start_s, cw.end_s))
         any_spans = list(zip(anyb.start_s, anyb.end_s))
         ic_t = np.sort(ic.time_s.to_numpy(float))
@@ -280,15 +283,15 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info):
                 mb = inside(tm, [(b.start_s, b.end_s)])
                 pb = pk[(pk >= b.start_s - PAD_S) & (pk <= b.end_s + PAD_S)]
                 kb = ic_t[(ic_t >= b.start_s - 0.01) & (ic_t <= b.end_s + 0.01)]
-                bouts.append(dict(session=session, unit=unit, system=sysn, wb=b.wb, start_s=b.start_s, duration=b.duration,
+                bouts.append(dict(session=session, unit=unit, system=sysn, wb=b.wb, level=b.level, start_s=b.start_s, duration=b.duration,
                                   ref_steps=len(kb), ref_cadence=b.cadence, ref_speed=b.walking_speed,
                                   ref_stride_length=b.stride_length, model=name, in_training_tvs_lab=intr,
                                   mass=float(p[mb].sum() / lw), peaks=len(pb), plv=plv(pb, kb)))
     for sysn in systems:
         if sysn != "INDIP":
             continue
-        cw = wb[(wb.system == sysn) & (wb.level == CWP)]
-        ic_t = np.sort(ics[(ics.system == sysn) & (ics.level == CWP)].time_s.to_numpy(float))
+        cw = wb[(wb.system == sysn) & wb.level.isin(levels)]
+        ic_t = np.sort(ics[(ics.system == sysn) & ics.level.isin(levels)].time_s.to_numpy(float))
         if "all3" in probs:
             p, fs = probs["all3"][0], probs["all3"][1]
             info["align"] += alignment(unit, session, t0, xyz, p, fs, ic_t, list(zip(cw.start_s, cw.end_s)))
@@ -317,7 +320,7 @@ def run_participant(a, cohort, pid, models):
             icu = ics[ics.unit == unit] if len(ics) else ics
             if wbu.empty or len(wu) < FS_IN * 2:
                 continue
-            b, u = score_unit(session, unit, wu, wbu, icu, models, epochs, info)
+            b, u = score_unit(session, unit, wu, wbu, icu, models, epochs, info, REF_LEVELS[a.ref_levels])
             bouts += b
             units += u
             print(f"  {cohort} {pid} {session} {unit}: {len(wu) / FS_IN / 60:.1f} min", flush=True)
@@ -590,6 +593,10 @@ def main():
     ap.add_argument("--models", nargs="+", default=None, help="subset of model names (default: all found)")
     ap.add_argument("--tag", default="", help="suffix for the per-participant files, e.g. _orientfl for the tier E "
                                               "run, so it does not overwrite the main one (summarise pools them all)")
+    ap.add_argument("--ref_levels", choices=sorted(REF_LEVELS), default="cwp",
+                    help="reference bout levels counted as walking: cwp (the protocol's primary analysis) or "
+                         "cwp_micro (sensitivity analysis (ii)).  A cwp_micro run must use its own --out "
+                         "directory: the model names are the same, so summarise would pool the two.")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--summarise", action="store_true")
     ap.add_argument("--list", action="store_true")
