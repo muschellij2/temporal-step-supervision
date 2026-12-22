@@ -107,7 +107,10 @@ def run_one(path, gp, models, s, rate):
 
 
 def summarise(win, part, rate):
-    L = [f"ElderNet on OxWalk, wrist {rate} Hz, {part.participant.nunique()} participants"]
+    # the max_mu the cadence head was loaded at (160 before gaitquality 0.2.0, 150 from it)
+    mu = float(win["cadence_max_mu"].iloc[0]) if "cadence_max_mu" in win else 160.0
+    L = [f"ElderNet on OxWalk, wrist {rate} Hz, {part.participant.nunique()} participants; cadence head loaded at "
+         f"max_mu {mu:.0f}"]
     lab = win[(win.ref_steps >= 10) | (win.ref_steps <= 2)].copy()
     lab["truth"] = (lab.ref_steps >= 10).astype(int)
     tp = ((lab.truth == 1) & (lab.pred_walking == 1)).sum(); fn = ((lab.truth == 1) & (lab.pred_walking == 0)).sum()
@@ -134,14 +137,15 @@ def summarise(win, part, rate):
         pm = d.groupby("participant")[[name, ref]].mean()
         L.append(f"  {name} ({unit}): window MAE {e.abs().mean():.2f}, bias {e.mean():+.2f}, MAPE {ps.pe.median():.1f}% "
                  f"(median of participants); participant-mean ICC(2,1) {icc21(pm[name], pm[ref]):.2f}")
-    # the cadence head is max_mu * sigmoid(x): the same model with max_mu 150 (gait-quality repo) is exactly 150/160 x
-    c150 = d.cadence * 150 / 160
-    e150 = c150 - d.ref_cad
-    pe150 = (e150.abs() / d.ref_cad * 100).groupby(d.participant).mean()
-    L.append(f"  cadence with max_mu 150 instead of 160: window MAE {e150.abs().mean():.2f}, bias {e150.mean():+.2f}, "
-             f"MAPE {pe150.median():.1f}%")
-    L.append(f"  cadence predictions >= 159 (ceiling 160): {(d.cadence >= 159).mean()*100:.1f}% of windows; "
-             f"reference cadence >= 160: {(d.ref_cad >= 160).mean()*100:.1f}%")
+    # the cadence head is max_mu * sigmoid(x): a prediction made at max_mu `mu` is exactly x * m / mu at max_mu m
+    for m in (160, 150):
+        cm = d.cadence * m / mu
+        em = cm - d.ref_cad
+        pem = (em.abs() / d.ref_cad * 100).groupby(d.participant).mean()
+        L.append(f"  cadence at max_mu {m}: window MAE {em.abs().mean():.2f}, bias {em.mean():+.2f}, "
+                 f"MAPE {pem.median():.1f}%")
+    L.append(f"  cadence predictions >= {mu - 1:.0f} (ceiling {mu:.0f}): {(d.cadence >= mu - 1).mean()*100:.1f}% of "
+             f"windows; reference cadence >= {mu:.0f}: {(d.ref_cad >= mu).mean()*100:.1f}%")
     L.append(f"  step_count predictions >= 24.5 (ceiling 25): {(d.step_count >= 24.5).mean()*100:.1f}%")
 
     p = part.copy()
@@ -188,6 +192,7 @@ def main():
         print(f"{pid}: {p['ref_steps_total']} annotated steps, ElderNet {p['e2e_steps']:.0f}; "
               f"walking {p['ref_walk_s']:.0f} s ref vs {p['e2e_walk_s']:.0f} s", flush=True)
     win, part = pd.concat(wins, ignore_index=True), pd.DataFrame(parts)
+    win["cadence_max_mu"] = s["cadence_max_mu"]
     win.to_csv(out / f"windows_{tag}.csv.gz", index=False)
     part.to_csv(out / f"participants_{tag}.csv", index=False)
     txt = summarise(win, part, tag)

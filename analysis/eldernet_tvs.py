@@ -309,15 +309,17 @@ def detection(df, col):
     return sens, spec, prec, f1, len(df) - len(lab)
 
 
-def oracle_lines(d, L, steps_cadence=False):
-    L.append(agree(d.pred_step_count, d.ref_steps.astype(float), "step_count", "steps/10 s"))
-    L.append(agree(d.pred_cadence, d.ref_cadence, "cadence (ref: 120 / stride time), max_mu 160", "steps/min"))
-    L.append(agree(d.pred_cadence * 150 / 160, d.ref_cadence, "cadence (ref: 120 / stride time), max_mu 150",
-                   "steps/min"))
+def oracle_lines(d, L, mu, steps_cadence=False):
+    # the cadence head is max_mu * sigmoid(z): a prediction made at max_mu `mu` is exactly x * m / mu at max_mu m
+    for m in (160, 150):
+        L.append(agree(d.pred_cadence * m / mu, d.ref_cadence, f"cadence (ref: 120 / stride time), max_mu {m}",
+                       "steps/min"))
     if steps_cadence:
         rc = 6 * d.ref_steps.astype(float)
-        L.append(agree(d.pred_cadence, rc, "cadence (ref: 6 x steps in window, as OxWalk), max_mu 160", "steps/min"))
-        L.append(agree(d.pred_cadence * 150 / 160, rc, "cadence (ref: 6 x steps in window), max_mu 150", "steps/min"))
+        for m in (160, 150):
+            L.append(agree(d.pred_cadence * m / mu, rc, f"cadence (ref: 6 x steps in window, as OxWalk), max_mu {m}",
+                           "steps/min"))
+    L.append(agree(d.pred_step_count, d.ref_steps.astype(float), "step_count", "steps/10 s"))
     L.append(agree(d.pred_gait_speed, d.ref_speed, "gait speed", "m/s"))
     L.append(agree(d.pred_stride_length, d.ref_stride_length, "stride length", "m"))
 
@@ -327,11 +329,17 @@ def summarise(a):
     js = [json.loads(p.read_text()) for p in sorted(pp.glob("*.json"))]
     part = pd.DataFrame(js)
     part.to_csv(a.out / "participants.csv", index=False)
+    # the max_mu the cadence head was loaded at (160 before gaitquality 0.2.0, 150 from it)
+    mus = part["cadence_max_mu"].dropna().unique() if "cadence_max_mu" in part else []
+    if len(mus) != 1:
+        raise SystemExit(f"expected one cadence_max_mu across participants, found {list(mus)}")
+    mu = float(mus[0])
     cat = lambda pat: pd.concat([pd.read_csv(p).assign(cohort=p.name.split("_")[0], id=p.name.split("_")[1])  # noqa
                                  for p in sorted(pp.glob(pat))], ignore_index=True) if list(pp.glob(pat)) else None
     flw, flb, labw, labr = cat("*_fl_windows.csv.gz"), cat("*_fl_bouts.csv.gz"), cat("*_lab_windows.csv.gz"), \
         cat("*_lab_ref.csv.gz")
-    L = [f"ElderNet (dlgi settings) on Mobilise-D TVS: {len(part)} participants processed",
+    L = [f"ElderNet (dlgi settings) on Mobilise-D TVS: {len(part)} participants processed; cadence head loaded at "
+         f"max_mu {mu:.0f} (end-to-end and bout cadence are at that value; window cadence is shown at 160 and 150)",
          "CAVEAT: most participants were in ElderNet's training data (the paper's test split is not published); "
          "treat these as in-sample, best-case numbers.", ""]
     if flw is not None:
@@ -345,12 +353,12 @@ def summarise(a):
                      f"{per.quantile(.75):.3f}], minimum {per.min():.3f}")
         d = flw[flw.dense]
         L.append(f"Oracle, windows inside INDIP bouts ({len(d)} windows, {d.id.nunique()} participants):")
-        oracle_lines(d, L, steps_cadence=True)
+        oracle_lines(d, L, mu, steps_cadence=True)
         L.append("  by cohort (gait speed MAE m/s | cadence MAE at 160 / 150 | step_count MAE):")
         for c, g in d.groupby("cohort"):
             rc = g.ref_cadence
             L.append(f"    {c:5s} n {g.id.nunique():3d}: {(g.pred_gait_speed - g.ref_speed).abs().mean():.3f} | "
-                     f"{(g.pred_cadence - rc).abs().mean():.2f} / {(g.pred_cadence * 150 / 160 - rc).abs().mean():.2f}"
+                     f"{(g.pred_cadence * 160 / mu - rc).abs().mean():.2f} / {(g.pred_cadence * 150 / mu - rc).abs().mean():.2f}"
                      f" | {(g.pred_step_count - g.ref_steps).abs().mean():.2f}")
         p = part.dropna(subset=["ref_steps_total"])
         L.append(f"End-to-end per participant ({len(p)}), gaitquality bouts vs INDIP:")
@@ -363,19 +371,20 @@ def summarise(a):
                      f"vs all INDIP steps: median signed {sa.median()*100:+.1f}%; walking time vs INDIP bouts >= 10 s:"
                      f" median signed {wt.median()*100:+.1f}%")
             for col, unit in (("speed", "m/s"), ("cadence", "steps/min"), ("stride_length", "m")):
-                L.append("  " + agree(p[f"e2e_{col}{sfx}"], p[f"ref_{col}"], f"participant {col}", unit).strip())
+                L.append("  " + agree(p[f"e2e_{col}{sfx}"], p[f"ref_{col}"], f"participant {col}" + (f" (max_mu {mu:.0f})" if col == "cadence" else ""), unit).strip())
         if flb is not None:
             b = flb[(flb["filter"] == "on") & (flb.ref_coverage >= 0.8) & (flb.ref_n_strides >= 5)]
             L.append(f"Bout level (ElderNet bouts, filter on, >= 80% inside INDIP bouts, >= 5 INDIP strides; "
                      f"{len(b)} bouts):")
             for col, unit in (("speed", "m/s"), ("cadence", "steps/min"), ("stride_length", "m")):
-                L.append(agree(b[col], b[f"ref_{col}"], col, unit))
+                L.append(agree(b[col], b[f"ref_{col}"], col + (f" (max_mu {mu:.0f})" if col == "cadence" else ""),
+                               unit))
         L.append("")
     if labw is not None:
         d = labw[labw.dense]
         L.append(f"LAB vs Stereophoto (optical motion capture): {labw.id.nunique()} participants, {len(labw)} windows "
                  f"in {part.lab_units_scored.sum():.0f} trials >= 10 s; {len(d)} windows >= 80% inside walking bouts")
-        oracle_lines(d, L)
+        oracle_lines(d, L, mu)
         L.append("  windows scored per test: " + ", ".join(f"{k} {v}" for k, v in d.test.value_counts().sort_index()
                                                           .items()))
         r = d.dropna(subset=["ref_speed", "pred_gait_speed"])
