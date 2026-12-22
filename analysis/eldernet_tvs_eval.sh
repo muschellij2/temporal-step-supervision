@@ -9,23 +9,20 @@
 #SBATCH -e logs/ELDEVAL_%A_%a.err
 # ElderNet in tvs_eval's schema (analysis/eldernet_tvs_eval.py), one participant per array task, written into
 # analysis/cache/tvs_eval/per_participant beside the other models. Submit from the repo root with R available:
-#   mkdir -p logs && sbatch --export=ALL,PY,PIPE,WEIGHTS analysis/eldernet_tvs_eval.sh
-# with PY, PIPE and WEIGHTS exported first: on JHPCE the R a batch job gets does not have gaitquality (module load
-# conda_R before sbatch does not carry into the job), so the R lookup below fails there. Find the three once, in an
-# R session that has gaitquality:
-#   Rscript -e 'gaitquality::py_require_gaitquality(); cat(reticulate::py_config()$python,
-#               system.file("python", package = "gaitquality"), gaitquality::gq_weights_dir(), sep = "\n")'
-# (or copy them from the "python: / pipeline: / weights:" lines of an earlier ELDTVS log), e.g.
-#   export PY=~/.cache/uv/archive-v0/<hash>/bin/python PIPE=~/R/4.3.x/gaitquality/python WEIGHTS=~/.cache/R/gaitquality
+#   mkdir -p logs && sbatch analysis/eldernet_tvs_eval.sh
+# The job sources ~/.bash_profile, which loads the conda_R that has gaitquality installed.
 # then, when this and analysis/tvs_eval.sh / stepcount_tvs.sh are done:
 #   python analysis/tvs_eval.py --summarise
 # Uses the same Python, pipeline and weights as gaitquality() in R, found through R; override any of them with
 # PY=<python>, PIPE=<gaitquality inst/python dir>, WEIGHTS=<dir with the 6 .pt files>.
+# the conda_R that has gaitquality (a batch job does not run the login profile itself); profiles are not
+# written for set -u, so source it before the strict mode
+[ -f ~/.bash_profile ] && source ~/.bash_profile
 set -euo pipefail
 TVS=${TVS:-data/tvs}
 OUT=${OUT:-analysis/cache/tvs_eval}
 if [ -z "${PY:-}" ] || [ -z "${PIPE:-}" ] || [ -z "${WEIGHTS:-}" ]; then
-  command -v Rscript >/dev/null || { echo "Rscript not on PATH: module load conda_R before sbatch, or set PY, PIPE, WEIGHTS"; exit 1; }
+  command -v Rscript >/dev/null || { echo "Rscript not on PATH after ~/.bash_profile: load conda_R there, or set PY, PIPE, WEIGHTS"; exit 1; }
   r=$(Rscript -e 'suppressMessages(gaitquality::py_require_gaitquality());
                   cat(reticulate::py_config()$python, system.file("python", package = "gaitquality"),
                       gaitquality::gq_weights_dir(), sep = "\n")' | tail -3)

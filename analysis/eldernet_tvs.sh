@@ -8,17 +8,21 @@
 #SBATCH -o logs/ELDTVS_%A_%a.out
 #SBATCH -e logs/ELDTVS_%A_%a.err
 # ElderNet on the reduced Mobilise-D TVS data (analysis/eldernet_tvs.py), one participant per array task.
-# Submit from the repo root with R available (module load conda_R):
+# Submit from the repo root:
 #   mkdir -p logs && sbatch analysis/eldernet_tvs.sh
+# The job sources ~/.bash_profile, which loads the conda_R that has gaitquality installed.
 # then, when every task is done:
 #   python analysis/eldernet_tvs.py --tvs data/tvs --out analysis/cache/eldernet_tvs --summarise
 # Uses the same Python, pipeline and weights as gaitquality() in R, found through R; override any of them with
 # PY=<python>, PIPE=<gaitquality inst/python dir>, WEIGHTS=<dir with the 6 .pt files>.
+# the conda_R that has gaitquality (a batch job does not run the login profile itself); profiles are not
+# written for set -u, so source it before the strict mode
+[ -f ~/.bash_profile ] && source ~/.bash_profile
 set -euo pipefail
 TVS=${TVS:-data/tvs}
 OUT=${OUT:-analysis/cache/eldernet_tvs}
 if [ -z "${PY:-}" ] || [ -z "${PIPE:-}" ] || [ -z "${WEIGHTS:-}" ]; then
-  command -v Rscript >/dev/null || { echo "Rscript not on PATH: module load conda_R before sbatch, or set PY, PIPE, WEIGHTS"; exit 1; }
+  command -v Rscript >/dev/null || { echo "Rscript not on PATH after ~/.bash_profile: load conda_R there, or set PY, PIPE, WEIGHTS"; exit 1; }
   r=$(Rscript -e 'suppressMessages(gaitquality::py_require_gaitquality());
                   cat(reticulate::py_config()$python, system.file("python", package = "gaitquality"),
                       gaitquality::gq_weights_dir(), sep = "\n")' | tail -3)
