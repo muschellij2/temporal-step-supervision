@@ -443,6 +443,105 @@ def align_report(f):
                int((f.f_drift_fixed & ~f.f_drift).sum())))
 
 
+# The protocol's section 7 fixes the comparisons and asks for a Holm correction over them.  Three families:
+# tiers A-C against all3; the augmentation arms against orient_xyz; each tier E arm against its tier A
+# counterpart.  Holm is applied ONCE over the union of all three, which is the conservative reading of
+# "Holm correction over the pre-specified comparisons (...; ...; ...)".
+AUG_ARMS = ("orient_xyz_mirror", "orient_xyz_rot", "orient_xyz_vm", "orient_xyz_vm_mirror",
+            "orient_xyz_place8", "orient_xyz_place16")
+FAMILIES = (
+    ("tiers A-C vs all3", "all3",
+     ("clemson", "oxwalk", "combined", "orient_xyz", "released_clemson", "released_oxwalk",
+      "stepcount_ssl", "stepcount_rf")),
+    ("augmentation vs orient_xyz", "orient_xyz", AUG_ARMS),
+) + tuple(
+    (f"tier E vs tier A ({arm})", f"orient_{arm}", (f"orient_fl_cv_{arm}", f"orient_fl_loco_{arm}"))
+    for arm in ("xyz", "xyz_place16", "xyz_vm_mirror"))
+
+
+def holm(p):
+    """Holm-Bonferroni adjusted p-values, order preserved."""
+    p = np.asarray(p, float)
+    o = np.argsort(p)
+    run, out = 0.0, np.empty(len(p))
+    for i, j in enumerate(o):
+        run = max(run, (len(p) - i) * p[j])
+        out[j] = min(1.0, run)
+    return out
+
+
+def boot_p(diff):
+    """Two-sided bootstrap p for 'the difference is zero', from B resampled differences."""
+    b = len(diff)
+    lo = (np.sum(diff <= 0) + 1) / (b + 1)
+    hi = (np.sum(diff >= 0) + 1) / (b + 1)
+    return float(min(1.0, 2 * min(lo, hi)))
+
+
+def prespecified(part, out, value="ape_mass_in", session="free_living", system="INDIP"):
+    """The protocol's paired comparisons, with participant-bootstrap CIs and one Holm correction over all of them."""
+    piv, draws = _draws(part, value, session, system)
+    cols = list(piv.columns)
+    rows = []
+    for fam, ref, members in FAMILIES:
+        if ref not in cols:
+            continue
+        r = cols.index(ref)
+        for m in members:
+            if m not in cols:
+                continue
+            j = cols.index(m)
+            d = draws[:, j] - draws[:, r]
+            obs = float(np.nanmean(piv.iloc[:, j]) - np.nanmean(piv.iloc[:, r]))
+            lo, hi = np.nanpercentile(d, [2.5, 97.5])
+            rows.append(dict(family=fam, model=m, vs=ref, delta=obs, lo=lo, hi=hi, p=boot_p(d)))
+    df = pd.DataFrame(rows)
+    if len(df):
+        df["p_holm"] = holm(df.p)
+        df["sig_holm"] = df.p_holm < 0.05
+    df.to_csv(out / "summary_prespecified.csv", index=False)
+    return df
+
+
+def sensitivity(units, meta, align, out):
+    """The protocol's sensitivity analyses (i) and (iv), beside the primary.  (ii) needs its own scoring run
+    (--ref_levels cwp_micro) and (iii) is the MAPE_all column of the main table."""
+    flagged = unit_flags(align[(align.session == "free_living") & (align.n_ref_steps >= 100)])
+    bad = set(map(tuple, flagged.loc[flagged.flagged, ["cohort", "id", "unit"]].astype(str).to_numpy()))
+    key = list(zip(units.cohort.astype(str), units.id.astype(str), units.unit.astype(str)))
+    keep_align = ~(pd.Series(key, index=units.index).isin(bad) & units.session.eq("free_living"))
+    right = set(meta.loc[meta.wrist.fillna("").str.contains("RightWrist"), "id"])
+    rows = []
+    for name, u in (("primary", units),
+                    ("(i) alignment-flagged units excluded", units[keep_align]),
+                    ("(iv) right-wrist participants excluded", units[~units.id.astype(str).isin(right)])):
+        t = participant_totals(u, meta)
+        t = t[(t.session == "free_living") & (t.system == "INDIP")]
+        g = t.groupby("model").agg(n=("id", "nunique"), MAPE=("ape_mass_in", "mean"),
+                                   MAPE_all=("ape_mass_all", "mean")).reset_index()
+        g.insert(0, "analysis", name)
+        rows.append(g)
+    df = pd.concat(rows, ignore_index=True)
+    df.to_csv(out / "summary_sensitivity.csv", index=False)
+    return df
+
+
+def participant_totals(units, meta):
+    """Per participant x model totals and their errors, the unit of analysis the protocol specifies."""
+    part = units.groupby(["session", "system", "model", "in_training_tvs_lab", "cohort", "id"], as_index=False)[
+        ["ref_steps", "mass_in", "peaks_in", "mass_out", "peaks_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
+    part = part[part.ref_steps > 0].merge(meta[["id", "wrist", "walking_aid"]], on="id", how="left")
+    # mass_in is the primary endpoint (steps inside the reference bouts).  mass_all is every step the method
+    # reports over the whole recording, against the same reference total: sensitivity analysis (iii), and the
+    # only view in which steps invented outside the reference bouts are charged for.
+    for k in ("mass_in", "peaks_in", "mass_all"):
+        part[f"pe_{k}"] = 100 * (part[k] / part.ref_steps - 1)
+        part[f"ape_{k}"] = part[f"pe_{k}"].abs()
+    part["out_steps_per_h"] = part.mass_out / (part.out_s / 3600).clip(lower=1e-6)
+    part["out_peaks_per_h"] = part.peaks_out / (part.out_s / 3600).clip(lower=1e-6)
+    return part
+
+
 B_BOOT, BOOT_SEED = 2000, 20261222
 
 
@@ -510,17 +609,7 @@ def summarise(a):
     L = [f"{meta.shape[0]} participants scored"]
 
     # participant totals: free living vs INDIP, lab vs INDIP and vs Stereophoto
-    part = units.groupby(["session", "system", "model", "in_training_tvs_lab", "cohort", "id"], as_index=False)[
-        ["ref_steps", "mass_in", "peaks_in", "mass_out", "peaks_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
-    part = part[part.ref_steps > 0].merge(meta[["id", "wrist", "walking_aid"]], on="id", how="left")
-    # mass_in is the pre-specified endpoint (steps inside CWP bouts).  mass_all is every step the method reports
-    # over the whole recording, against the same reference total: what a wrist counter actually outputs, and the
-    # only view in which steps invented outside the reference bouts are charged for.
-    for k in ("mass_in", "peaks_in", "mass_all"):
-        part[f"pe_{k}"] = 100 * (part[k] / part.ref_steps - 1)
-        part[f"ape_{k}"] = part[f"pe_{k}"].abs()
-    part["out_steps_per_h"] = part.mass_out / (part.out_s / 3600).clip(lower=1e-6)
-    part["out_peaks_per_h"] = part.peaks_out / (part.out_s / 3600).clip(lower=1e-6)
+    part = participant_totals(units, meta)
     part.to_csv(a.out / "summary_participants.csv", index=False)
     g = part.groupby(["session", "system", "model", "in_training_tvs_lab"])
     s = g.agg(n=("id", "nunique"), MAPE=("ape_mass_in", "mean"), MPE=("pe_mass_in", "mean"),
@@ -534,6 +623,8 @@ def summarise(a):
                 on=["session", "system", "model"], how="left")
     s.to_csv(a.out / "summary_models.csv", index=False)
     con = contrasts(part, a.out)
+    pre = prespecified(part, a.out)
+    sens = sensitivity(units, meta, align, a.out)
     agree = []
     for (ses, sysn, model), d in part.groupby(["session", "system", "model"]):
         diff = d.mass_in - d.ref_steps
@@ -574,8 +665,12 @@ def summarise(a):
           "  MAPE = steps inside CWP bouts (pre-specified).  MAPE_all = every step reported over the whole recording,",
           "  against the same reference total, so steps outside the reference bouts are charged for.",
           s.round(1).to_string(index=False),
-          "", f"=== MAPE difference vs stepcount_ssl (paired bootstrap; free living / INDIP; - = better) ===",
+          "", "=== MAPE difference vs stepcount_ssl (paired bootstrap; free living / INDIP; - = better) ===",
           con[(con.session == "free_living") & (con.system == "INDIP")].round(1).to_string(index=False),
+          "", "=== pre-specified comparisons (protocol section 7), Holm over all families ===",
+          pre.round(3).to_string(index=False),
+          "", "=== sensitivity analyses (free living / INDIP; MAPE %) ===",
+          sens.pivot_table(index="model", columns="analysis", values=["MAPE", "MAPE_all"]).round(1).to_string(),
           "", "=== agreement of participant totals (free living / lab) ===",
           agree.round(2).to_string(index=False), "", "=== walking detection, 1 s epochs (free living, INDIP) ===",
           det.groupby("model")[["sens", "spec", "bal_acc"]].mean().round(3).to_string(), "", "=== by cohort, MAPE % ===", coh.round(1).to_string(),
