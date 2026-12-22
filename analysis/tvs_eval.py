@@ -499,8 +499,14 @@ def boot_p(diff):
     return float(min(1.0, 2 * min(lo, hi)))
 
 
-def prespecified(part, out, value="ape_mass_in", session="free_living", system="INDIP"):
-    """The protocol's paired comparisons, with participant-bootstrap CIs and one Holm correction over all of them."""
+def prespecified(part, out, value="ape_mass_in", session="free_living", system="INDIP", name="summary_prespecified"):
+    """The protocol's paired comparisons, with participant-bootstrap CIs and one Holm correction over all of them.
+
+    value="ape_mass_in" is the registered analysis: section 7 defines the comparisons on the primary endpoint.
+    Re-running the same families on "ape_mass_all" (sensitivity analysis (iii)'s endpoint) is NOT registered --
+    it was added once the whole-recording result showed the primary endpoint has no false-positive term and so
+    ranks liberal detectors first.  Each endpoint gets its own Holm correction over its own 20 comparisons; the
+    two sets are not pooled, and the unregistered one must be labelled as such wherever it is reported."""
     piv, draws = _draws(part, value, session, system)
     cols = list(piv.columns)
     rows = []
@@ -520,7 +526,7 @@ def prespecified(part, out, value="ape_mass_in", session="free_living", system="
     if len(df):
         df["p_holm"] = holm(df.p)
         df["sig_holm"] = df.p_holm < 0.05
-    df.to_csv(out / "summary_prespecified.csv", index=False)
+    df.to_csv(out / f"{name}.csv", index=False)
     return df
 
 
@@ -646,6 +652,7 @@ def summarise(a):
     s.to_csv(a.out / "summary_models.csv", index=False)
     con = contrasts(part, a.out)
     pre = prespecified(part, a.out)
+    pre_all = prespecified(part, a.out, value="ape_mass_all", name="summary_prespecified_whole_recording")
     sens = sensitivity(units, meta, align, a.out)
     agree = []
     for (ses, sysn, model), d in part.groupby(["session", "system", "model"]):
@@ -690,7 +697,14 @@ def summarise(a):
           "", "=== MAPE difference vs stepcount_ssl (paired bootstrap; free living / INDIP; - = better) ===",
           con[(con.session == "free_living") & (con.system == "INDIP")].round(1).to_string(index=False),
           "", "=== pre-specified comparisons (protocol section 7), Holm over all families ===",
+          "  Registered endpoint: steps inside CWP bouts (ape_mass_in).",
           pre.round(3).to_string(index=False),
+          "", "=== the same families on the WHOLE-RECORDING endpoint (ape_mass_all) -- NOT PRE-REGISTERED ===",
+          "  Section 7 defines these comparisons on the primary endpoint only.  This repeat was added after the",
+          "  whole-recording result showed the primary endpoint charges nothing for steps outside the reference",
+          "  bouts.  Holm is applied within this table, separately from the registered one above.  Report it as",
+          "  an unregistered secondary analysis, never in place of the registered table.",
+          pre_all.round(3).to_string(index=False),
           "", "=== sensitivity analyses (free living / INDIP; MAPE %) ===",
           sens.pivot_table(index="model", columns="analysis", values=["MAPE", "MAPE_all"]).round(1).to_string(),
           "", "=== agreement of participant totals (free living / lab) ===",

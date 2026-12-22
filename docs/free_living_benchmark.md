@@ -104,6 +104,12 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
   claim is made only if the upper CI bound of the method's MAPE is below the reference disagreement.
 * Sensitivity analyses: (i) excluding alignment-flagged units; (ii) counting the MicroWB level as reference too; (iii) whole-recording
   totals (including out-of-bout steps) against INDIP totals; (iv) right-wrist participants removed.
+* **Unregistered secondary (added 2026-12-22):** the section 7 families are also run on the whole-recording endpoint
+  (`ape_mass_all`, the endpoint of sensitivity analysis (iii)), with their own Holm correction, written to
+  `summary_prespecified_whole_recording.csv`. This is **not** pre-registered: section 7 defines the comparisons on the
+  primary endpoint, and this repeat was added only after the whole-recording result showed the primary endpoint charges
+  nothing for steps outside the reference bouts. It is reported beside the registered table, never in place of it, and
+  the two corrections are kept separate.
 * **(ii) is a null by construction, established 2026-12-22.** The levels nest: a ContinuousWalkingPeriod groups consecutive
   MicroWB bouts, so every MicroWB interval lies inside a CWP one and most repeat it exactly. Over the 100 free-living
   participants the union of the two levels is 34.9384 h / 190,063 ICs against CWP's 34.9384 h / 190,071 ICs, so the
