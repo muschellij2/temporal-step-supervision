@@ -433,11 +433,16 @@ def summarise(a):
     pp = a.out / "per_participant"
     cat = lambda n: pd.concat([read(f) for f in sorted(pp.glob(f"*_{n}.csv.gz"))], ignore_index=True)  # noqa: E731
     units, bouts, align = cat("units"), cat("bouts"), cat("align")
-    meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json"))
-                         if not any(k in f.name for k in ("_stepcount_", "_walking_", "_eldernet_"))])  # comparators write their own
-    meta["id"] = meta["id"].astype(str)
     for df in (units, bouts, align):
         df["id"] = df["id"].astype(str)
+    # One metadata record per participant, from the untagged run only: comparators (--models) and tagged runs
+    # (--tag, e.g. tier E) write their own <stem>_done.json, and loading those too would duplicate every
+    # participant in the merge below.  Name the files we want rather than denylisting each known tag.
+    base = {f"{c}_{i}_done.json" for c, i in units[["cohort", "id"]].drop_duplicates().itertuples(index=False)}
+    meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json")) if f.name in base])
+    meta["id"] = meta["id"].astype(str)
+    if meta.id.duplicated().any() or not base <= {f"{c}_{i}_done.json" for c, i in meta[["cohort", "id"]].itertuples(index=False)}:
+        raise SystemExit("summarise: expected exactly one untagged *_done.json per participant in " + str(pp))
     L = [f"{meta.shape[0]} participants scored"]
 
     # participant totals: free living vs INDIP, lab vs INDIP and vs Stereophoto
