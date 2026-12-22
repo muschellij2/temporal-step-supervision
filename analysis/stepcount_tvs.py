@@ -1,7 +1,8 @@
 """OxWearables stepcount (SSL and RF) on Mobilise-D TVS, scored exactly like analysis/tvs_eval.py so the tables can be
 pooled (same per_participant directory; files <cohort>_<id>_stepcount_{units,bouts}.csv.gz, model = stepcount_ssl /
 stepcount_rf). Step events are stepcount's own step times (predict_from_frame), so 'mass' and 'peaks' are both the
-number of step times in the span.
+number of step times in the span.  Also writes <stem>_epochs.npz on the same 1 s grid as tvs_eval, so
+stepcount appears in the walking-detection table rather than only in the counting tables.
 
 Must run in the stepcount environment (python 3.9, stepcount 3.x) with PYTHONNOUSERSITE=1:
   ~/.conda/envs/stepcount/bin/python analysis/stepcount_tvs.py --task 7      (default SLURM_ARRAY_TASK_ID)
@@ -19,7 +20,7 @@ import pandas as pd
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
-from tvs_eval import CWP, FS_IN, PAD_S, inside, participants, plv, read, uniform  # noqa: E402
+from tvs_eval import CWP, FS_IN, PAD_S, inside, participants, plv, read, ref_epochs, uniform  # noqa: E402
 
 MODEL_FILES = {"ssl": "ssl-20230208.joblib.lzma", "rf": "20230713.joblib.lzma"}
 
@@ -61,7 +62,7 @@ def main():
     task = a.task or int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
     cohort, pid = ps[task - 1]
     stem = a.out / "per_participant" / f"{cohort}_{pid}_stepcount"
-    if pathlib.Path(f"{stem}_done.json").exists() and not a.force:
+    if pathlib.Path(f"{stem}_done.json").exists() and pathlib.Path(f"{stem}_epochs.npz").exists() and not a.force:
         return print(f"{cohort} {pid}: done")
     stem.parent.mkdir(parents=True, exist_ok=True)
     pkg = pathlib.Path(stepcount.__file__).parent
@@ -72,7 +73,7 @@ def main():
         if mt == "ssl":
             m.wd.device = a.device
         models[mt] = m
-    units, bouts = [], []
+    units, bouts, epochs = [], [], {}
     for session in ("free_living", "lab"):
         d = a.tvs / cohort / pid / session
         w = read(d / "wrist.csv.gz")
@@ -86,9 +87,21 @@ def main():
                 continue
             t0, xyz, n_gaps, max_gap = uniform(wu)
             dur = len(xyz) / FS_IN
+            n_sec = int(np.ceil(dur))
+            esec = t0 + np.arange(n_sec)
+            ep = {"t0": np.asarray(t0)}
+            for sysn in sorted(wbu.system.unique()):               # same 1 s grid as tvs_eval.score_unit
+                cws = wbu[(wbu.system == sysn) & (wbu.level == CWP)].sort_values("start_s")
+                alls = wbu[wbu.system == sysn]
+                ics_s = np.sort(icu[(icu.system == sysn) & (icu.level == CWP)].time_s.to_numpy(float))
+                for k, v in ref_epochs(t0, n_sec, esec, list(zip(cws.start_s, cws.end_s)),
+                                       list(zip(alls.start_s, alls.end_s)), ics_s).items():
+                    ep[f"{sysn}|{k}"] = v
             for mt, model in models.items():
                 st = np.sort(step_times(model, mt, t0, xyz))
                 name = f"stepcount_{mt}"
+                # step times are discrete events, so the per-second "mass" is simply how many fall in the second
+                ep[f"mass|{name}"] = np.histogram(st - t0, np.arange(n_sec + 1))[0].astype(np.float16)
                 for sysn in sorted(wbu.system.unique()):
                     cw = wbu[(wbu.system == sysn) & (wbu.level == CWP)]
                     spans, any_spans = list(zip(cw.start_s, cw.end_s)), list(zip(wbu[wbu.system == sysn].start_s,
@@ -108,9 +121,11 @@ def main():
                                           start_s=b.start_s, duration=b.duration, ref_steps=len(kb), ref_cadence=b.cadence,
                                           ref_speed=b.walking_speed, ref_stride_length=b.stride_length, model=name,
                                           in_training_tvs_lab=False, mass=len(sb), peaks=len(sb), plv=plv(sb, kb)))
+            epochs[f"{session}|{unit}"] = ep
             print(f"  {cohort} {pid} {session} {unit}", flush=True)
     pd.DataFrame(units).to_csv(f"{stem}_units.csv.gz", index=False)
     pd.DataFrame(bouts).to_csv(f"{stem}_bouts.csv.gz", index=False)
+    np.savez_compressed(f"{stem}_epochs.npz", **{f"{k}|{kk}": v for k, ep in epochs.items() for kk, v in ep.items()})
     pathlib.Path(f"{stem}_done.json").write_text(json.dumps(dict(cohort=cohort, id=pid, models=list(models))))
 
 

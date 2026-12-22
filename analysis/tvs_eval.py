@@ -222,6 +222,25 @@ def alignment(unit, session, t0, xyz, p_all3, fs, ic_t, spans):
 
 
 # -------------------------------------------------------------------------------------------------------- per unit
+def ref_epochs(t0, n_sec, esec, spans, any_spans, ic_t):
+    """One system's reference arrays on the 1 s epoch grid, as stored in <stem>_epochs.npz.
+
+    cov        seconds of this epoch covered by a CWP bout (detection calls an epoch walking at >= 0.5)
+    any        a bout of ANY level within 2 s, so 'not walking' can exclude the edges of unused bout levels
+    ref_steps  reference initial contacts falling in the epoch
+
+    Shared with analysis/stepcount_tvs.py so both write the same grid; detection_table() reads only these keys
+    plus mass|<model>.
+    """
+    cov = np.zeros(n_sec)
+    for a, b in spans:
+        lo, hi = int(max(0, np.floor(a - t0))), int(min(n_sec, np.ceil(b - t0)))
+        for s in range(lo, hi):
+            cov[s] += max(0.0, min(b, esec[s] + 1) - max(a, esec[s]))
+    return {"cov": cov.astype(np.float16), "any": inside(esec + 0.5, any_spans, pad=2.0),
+            "ref_steps": np.histogram(ic_t - t0, np.arange(n_sec + 1))[0].astype(np.int16)}
+
+
 def score_unit(session, unit, w, wb, ics, models, epochs, info):
     t0, xyz, n_gaps, max_gap = uniform(w)
     dur = len(xyz) / FS_IN
@@ -241,14 +260,8 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info):
         spans = list(zip(cw.start_s, cw.end_s))
         any_spans = list(zip(anyb.start_s, anyb.end_s))
         ic_t = np.sort(ic.time_s.to_numpy(float))
-        cov = np.zeros(n_sec)
-        for a, b in spans:
-            lo, hi = int(max(0, np.floor(a - t0))), int(min(n_sec, np.ceil(b - t0)))
-            for s in range(lo, hi):
-                cov[s] += max(0.0, min(b, esec[s] + 1) - max(a, esec[s]))
-        ep[f"{sysn}|cov"] = cov.astype(np.float16)
-        ep[f"{sysn}|any"] = inside(esec + 0.5, any_spans, pad=2.0)
-        ep[f"{sysn}|ref_steps"] = np.histogram(ic_t - t0, np.arange(n_sec + 1))[0].astype(np.int16)
+        for k, v in ref_epochs(t0, n_sec, esec, spans, any_spans, ic_t).items():
+            ep[f"{sysn}|{k}"] = v
         for name, (p, fs, lw, intr, primary) in probs.items():
             from step_counting.inference import peak_steps
             tm = t0 + np.arange(len(p)) / fs
@@ -342,8 +355,6 @@ def detection_table(pp, session="free_living", system="INDIP"):
     level within 2 s; method walking = >= 1 step (probability mass) in the centred 3 s neighbourhood."""
     rows = []
     for f in sorted(pp.glob("*_epochs.npz")):
-        if "_stepcount_" in f.name:
-            continue
         cohort, pid = f.name.split("_")[:2]
         z = np.load(f)
         units = sorted({k.split("|")[1] for k in z.files if k.startswith(session + "|")})
@@ -429,6 +440,56 @@ def align_report(f):
                int((f.f_drift_fixed & ~f.f_drift).sum())))
 
 
+B_BOOT, BOOT_SEED = 2000, 20261222
+
+
+def _draws(part, value, session, system, B=B_BOOT, seed=BOOT_SEED):
+    """(participants x models) of `value`, and B resampled column means.
+
+    Participants are drawn once per (session, system) and the SAME draw is applied to every model, so the intervals
+    are paired: a difference between two models uses the same resampled people in both, which is what makes the
+    contrast intervals in contrasts() legitimate.
+    """
+    d = part[(part.session == session) & (part.system == system)]
+    piv = d.pivot_table(index="id", columns="model", values=value, aggfunc="mean")
+    idx = np.random.RandomState(seed).randint(0, len(piv), size=(B, len(piv)))
+    return piv, np.nanmean(piv.to_numpy(float)[idx], axis=1)
+
+
+def boot(part, value, stat):
+    """Percentile participant-bootstrap CI for the mean of `value`, per session x system x model."""
+    rows = []
+    for ses, sysn in part[["session", "system"]].drop_duplicates().itertuples(index=False):
+        piv, draws = _draws(part, value, ses, sysn)
+        lo, hi = np.nanpercentile(draws, [2.5, 97.5], axis=0)
+        rows += [dict(session=ses, system=sysn, model=m, stat=stat, lo=lo[j], hi=hi[j])
+                 for j, m in enumerate(piv.columns)]
+    return pd.DataFrame(rows)
+
+
+def contrasts(part, out, ref="stepcount_ssl"):
+    """Each model's MAPE minus the reference model's, with a paired participant-bootstrap CI.
+
+    An interval excluding 0 is a difference that survives resampling the participants; it says nothing about
+    whether the two models were trained on comparable data (see in_training_tvs_lab, and tier E in the spec).
+    """
+    rows = []
+    for value, stat in (("ape_mass_in", "MAPE"), ("ape_mass_all", "MAPE_all")):
+        for ses, sysn in part[["session", "system"]].drop_duplicates().itertuples(index=False):
+            piv, draws = _draws(part, value, ses, sysn)
+            if ref not in piv.columns:
+                continue
+            r = list(piv.columns).index(ref)
+            diff = draws - draws[:, [r]]
+            obs = np.nanmean(piv.to_numpy(float), axis=0) - np.nanmean(piv[ref].to_numpy(float))
+            lo, hi = np.nanpercentile(diff, [2.5, 97.5], axis=0)
+            rows += [dict(session=ses, system=sysn, model=m, stat=stat, vs=ref, delta=obs[j], lo=lo[j], hi=hi[j])
+                     for j, m in enumerate(piv.columns) if m != ref]
+    df = pd.DataFrame(rows)
+    df.to_csv(out / "summary_contrasts.csv", index=False)
+    return df
+
+
 def summarise(a):
     pp = a.out / "per_participant"
     cat = lambda n: pd.concat([read(f) for f in sorted(pp.glob(f"*_{n}.csv.gz"))], ignore_index=True)  # noqa: E731
@@ -449,7 +510,10 @@ def summarise(a):
     part = units.groupby(["session", "system", "model", "in_training_tvs_lab", "cohort", "id"], as_index=False)[
         ["ref_steps", "mass_in", "peaks_in", "mass_out", "peaks_out", "out_s", "mass_all", "bout_s", "duration_s"]].sum()
     part = part[part.ref_steps > 0].merge(meta[["id", "wrist", "walking_aid"]], on="id", how="left")
-    for k in ("mass_in", "peaks_in"):
+    # mass_in is the pre-specified endpoint (steps inside CWP bouts).  mass_all is every step the method reports
+    # over the whole recording, against the same reference total: what a wrist counter actually outputs, and the
+    # only view in which steps invented outside the reference bouts are charged for.
+    for k in ("mass_in", "peaks_in", "mass_all"):
         part[f"pe_{k}"] = 100 * (part[k] / part.ref_steps - 1)
         part[f"ape_{k}"] = part[f"pe_{k}"].abs()
     part["out_steps_per_h"] = part.mass_out / (part.out_s / 3600).clip(lower=1e-6)
@@ -458,8 +522,15 @@ def summarise(a):
     g = part.groupby(["session", "system", "model", "in_training_tvs_lab"])
     s = g.agg(n=("id", "nunique"), MAPE=("ape_mass_in", "mean"), MPE=("pe_mass_in", "mean"),
               MAPE_peaks=("ape_peaks_in", "mean"), MPE_peaks=("pe_peaks_in", "mean"),
+              MAPE_all=("ape_mass_all", "mean"), MPE_all=("pe_mass_all", "mean"),
               out_steps_per_h=("out_steps_per_h", "median"), out_peaks_per_h=("out_peaks_per_h", "median")).reset_index()
+    ci = pd.concat([boot(part, "ape_mass_in", "MAPE"), boot(part, "ape_mass_all", "MAPE_all")], axis=0)
+    s = s.merge(ci.pivot_table(index=["session", "system", "model"], columns="stat",
+                               values=["lo", "hi"]).pipe(lambda d: d.set_axis(
+                                   [f"{b}_{c}" for c, b in d.columns], axis=1)).reset_index(),
+                on=["session", "system", "model"], how="left")
     s.to_csv(a.out / "summary_models.csv", index=False)
+    con = contrasts(part, a.out)
     agree = []
     for (ses, sysn, model), d in part.groupby(["session", "system", "model"]):
         diff = d.mass_in - d.ref_steps
@@ -496,8 +567,13 @@ def summarise(a):
     pd.set_option("display.width", 220)
     L += ["", "=== clock alignment (lag of the wrist stream vs INDIP; + = wrist late) ===", al.round(3).to_string(),
           align_report(flags),
-          "", "=== participant level (count inside CWP bouts; MAPE %, mean over participants) ===",
-          s.round(1).to_string(index=False), "", "=== agreement of participant totals (free living / lab) ===",
+          "", "=== participant level (MAPE %, mean over participants, 95% participant-bootstrap CI) ===",
+          "  MAPE = steps inside CWP bouts (pre-specified).  MAPE_all = every step reported over the whole recording,",
+          "  against the same reference total, so steps outside the reference bouts are charged for.",
+          s.round(1).to_string(index=False),
+          "", f"=== MAPE difference vs stepcount_ssl (paired bootstrap; free living / INDIP; - = better) ===",
+          con[(con.session == "free_living") & (con.system == "INDIP")].round(1).to_string(index=False),
+          "", "=== agreement of participant totals (free living / lab) ===",
           agree.round(2).to_string(index=False), "", "=== walking detection, 1 s epochs (free living, INDIP) ===",
           det.groupby("model")[["sens", "spec", "bal_acc"]].mean().round(3).to_string(), "", "=== by cohort, MAPE % ===", coh.round(1).to_string(),
           "", "=== bouts by duration ===", bs.round(2).to_string(index=False)]
