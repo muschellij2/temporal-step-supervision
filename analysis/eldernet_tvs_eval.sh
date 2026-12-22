@@ -9,7 +9,14 @@
 #SBATCH -e logs/ELDEVAL_%A_%a.err
 # ElderNet in tvs_eval's schema (analysis/eldernet_tvs_eval.py), one participant per array task, written into
 # analysis/cache/tvs_eval/per_participant beside the other models. Submit from the repo root with R available:
-#   module load conda_R && mkdir -p logs && sbatch analysis/eldernet_tvs_eval.sh
+#   mkdir -p logs && sbatch --export=ALL,PY,PIPE,WEIGHTS analysis/eldernet_tvs_eval.sh
+# with PY, PIPE and WEIGHTS exported first: on JHPCE the R a batch job gets does not have gaitquality (module load
+# conda_R before sbatch does not carry into the job), so the R lookup below fails there. Find the three once, in an
+# R session that has gaitquality:
+#   Rscript -e 'gaitquality::py_require_gaitquality(); cat(reticulate::py_config()$python,
+#               system.file("python", package = "gaitquality"), gaitquality::gq_weights_dir(), sep = "\n")'
+# (or copy them from the "python: / pipeline: / weights:" lines of an earlier ELDTVS log), e.g.
+#   export PY=~/.cache/uv/archive-v0/<hash>/bin/python PIPE=~/R/4.3.x/gaitquality/python WEIGHTS=~/.cache/R/gaitquality
 # then, when this and analysis/tvs_eval.sh / stepcount_tvs.sh are done:
 #   python analysis/tvs_eval.py --summarise
 # Uses the same Python, pipeline and weights as gaitquality() in R, found through R; override any of them with
