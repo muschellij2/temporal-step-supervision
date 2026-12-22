@@ -74,7 +74,10 @@ class Model:
             self.net = make_counter(key, device=device)
             self.fs, self.lw, self.orient = self.net.fs, self.net.spec["label_width"], False
         else:
-            run = ROOT / "runs" / ("orient" if kind == "orient" else "orient_fuller") / "full" / key / "full"
+            # tier E (orient_fl) passes the run directory itself: which one depends on the participant being scored,
+            # because each model may only see the fold / clinical cohort that was held out of its training.
+            run = Path(key) if kind == "orient_fl" else \
+                ROOT / "runs" / ("orient" if kind == "orient" else "orient_fuller") / "full" / key / "full"
             self.net, self.fs, self.lw, self.orient = OrientPredictor(run, device=device), 15, LABEL_WIDTH, True
 
     def probs(self, xyz):
@@ -85,7 +88,42 @@ class Model:
         return {self.name: res.prob, **(res.member_probs or {})}
 
 
-def load_models(device, only=None):
+ORIENT_FL_RUNS = ROOT / "runs/orient_fl"
+ORIENT_FL_SCORES = ROOT / "analysis/cache/orient_fl"
+
+
+def orient_fl_heldout(cohort, pid):
+    """Tier E run directories that held THIS participant out: {model name: run dir}.
+
+    orient_cv.py writes one scored CSV per split listing the subjects that split held out, so the assignment is read
+    back from those rather than re-deriving the folds (same seed, same cohort order, but no need to load every
+    record to find out). A TVS participant keeps one fold for both its lab and free-living records, so a held-out
+    participant is held out of both sessions. Leave-one-clinical-cohort-out is simply the model for its own cohort.
+    Returns nothing for a participant that appears in no split, so it is never scored by a model that trained on it.
+    """
+    out = {}
+    if not ORIENT_FL_RUNS.is_dir():
+        return out
+    subject = f"tvs_{pid}"
+    for arm_dir in sorted(p for p in (ORIENT_FL_RUNS / "cv").glob("*") if p.is_dir()):
+        arm = arm_dir.name
+        for fold_dir in sorted(p for p in arm_dir.glob("fold*") if (p / "model.pt").exists()):
+            csv = ORIENT_FL_SCORES / f"cv_{arm}_{fold_dir.name}.csv"
+            if not csv.exists():
+                continue
+            d = read(csv)
+            if len(d) and subject in set(d[d.cohort.isin(["tvs", "tvs_fl"])].subject):
+                out[f"orient_fl_cv_{arm}"] = fold_dir
+                break                                   # a participant is held out by exactly one fold
+    loco = ORIENT_FL_RUNS / "loco_clin"
+    for arm_dir in sorted(p for p in loco.glob("*") if p.is_dir()):
+        run = arm_dir / f"clin_{cohort}"
+        if (run / "model.pt").exists():
+            out[f"orient_fl_loco_{arm_dir.name}"] = run
+    return out
+
+
+def load_models(device, only=None, cohort=None, pid=None):
     from step_counting.inference import ALL_SPECS, ENSEMBLES
     specs = []
     for n in STD:
@@ -98,6 +136,8 @@ def load_models(device, only=None):
         if base.is_dir():
             for arm in sorted(p.name for p in base.iterdir() if (p / "full/model.pt").exists()):
                 specs.append((f"{kind}_{arm}", kind, arm))
+    if cohort is not None and pid is not None:
+        specs += [(n, "orient_fl", str(run)) for n, run in orient_fl_heldout(cohort, pid).items()]
     if only:
         specs = [s for s in specs if s[0] in only]
     return [Model(n, k, key, device) for n, k, key in specs]
@@ -246,7 +286,7 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info):
 def run_participant(a, cohort, pid, models):
     src = a.tvs / cohort / pid
     dst = a.out / "per_participant"
-    stem = dst / f"{cohort}_{pid}"
+    stem = dst / f"{cohort}_{pid}{a.tag}"
     if Path(f"{stem}_done.json").exists() and not a.force:
         print(f"{cohort} {pid}: done", flush=True)
         return
@@ -467,6 +507,8 @@ def main():
     ap.add_argument("--task", type=int)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--models", nargs="+", default=None, help="subset of model names (default: all found)")
+    ap.add_argument("--tag", default="", help="suffix for the per-participant files, e.g. _orientfl for the tier E "
+                                              "run, so it does not overwrite the main one (summarise pools them all)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--summarise", action="store_true")
     ap.add_argument("--list", action="store_true")
@@ -483,9 +525,12 @@ def main():
         raise SystemExit(f"task {task} outside 1..{len(ps)}")
     import torch
     torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "4")))
-    models = load_models(a.device, a.models)
+    cohort, pid = ps[task - 1]
+    models = load_models(a.device, a.models, cohort, pid)
     print("models:", [m.name for m in models], flush=True)
-    run_participant(a, *ps[task - 1], models)
+    if not models:
+        return print(f"{cohort} {pid}: no model holds this participant out; nothing to score", flush=True)
+    run_participant(a, cohort, pid, models)
 
 
 if __name__ == "__main__":
