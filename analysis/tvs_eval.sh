@@ -15,11 +15,10 @@
 #   FORCE=1 sbatch --export=ALL,FORCE analysis/tvs_eval.sh
 # Sensitivity analysis (ii), MicroWB counted as reference -- MUST have its own OUT:
 #   OUT=analysis/cache/tvs_eval_micro REF_LEVELS=cwp_micro sbatch --export=ALL,OUT,REF_LEVELS analysis/tvs_eval.sh
-# Tier E (orient_fl), which is scored per participant on the fold / clinical cohort held out of its training, and
-# must go in its own per-participant files so it does not overwrite this run (summarise pools every *_units.csv.gz):
-#   MODELS="orient_fl_cv_xyz orient_fl_cv_xyz_place16 orient_fl_cv_xyz_vm_mirror \
-#           orient_fl_loco_xyz orient_fl_loco_xyz_place16 orient_fl_loco_xyz_vm_mirror" \
-#   TAG=_orientfl sbatch --export=ALL,MODELS,TAG analysis/tvs_eval.sh
+# Tier E (orient_fl) needs no special invocation: load_models resolves the fold / clinical cohort held out of each
+# participant's training, so a plain run scores it alongside everything else.  --models with --tag is for scoring a
+# subset into its own per-participant files; summarise pools every *_units.csv.gz, so a tagged run that repeats a
+# model already in the untagged files will double-count it -- move the tagged files aside before summarising.
 set -euo pipefail
 source scripts/slurm/env.sh
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4} MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4}

@@ -48,6 +48,13 @@ COHORTS = ["CHF", "COPD", "HA", "MS", "PD", "PFF"]
 CWP, MICRO = "ContinuousWalkingPeriod", "MicroWB"
 # Which reference levels count as "walking" for the endpoint.  The protocol's primary analysis is CWP alone;
 # sensitivity analysis (ii) counts MicroWB too.  "Outside every bout" always means every level, either way.
+#
+# In TVS free living the levels NEST: a ContinuousWalkingPeriod groups consecutive MicroWB bouts, so every MicroWB
+# interval lies inside a CWP one and most repeat it exactly.  Measured over the 100 free-living participants, the
+# union of the two levels is 34.9384 h and 190,063 ICs -- the same, to rounding, as CWP alone (34.9384 h, 190,071
+# ICs), while MicroWB alone is 32.7 h and 179,407 ICs.  So cwp_micro is a null analysis here by construction, and
+# it is kept only to show that: it must never be built by concatenating the two levels, which double-counts the
+# same walking in bout_s, ref_steps and the per-bout table.  See merge_spans.
 REF_LEVELS = {"cwp": (CWP,), "cwp_micro": (CWP, MICRO)}
 PAD_S = 0.5
 FS_IN = 100.0
@@ -160,6 +167,19 @@ def uniform(w):
     return t[0], xyz, int(gaps.sum()), float(d.max())
 
 
+def merge_spans(spans):
+    """Union of [start, end] intervals.  The reference levels nest -- every MicroWB bout lies inside a
+    ContinuousWalkingPeriod, and most repeat its interval exactly -- so a multi-level reference must be unioned,
+    not concatenated, or the same walking is counted twice in bout_s, ref_steps and the per-bout table."""
+    out = []
+    for a, b in sorted((float(a), float(b)) for a, b in spans):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
 def inside(t, spans, pad=PAD_S):
     m = np.zeros(len(t), bool)
     for a, b in spans:
@@ -258,11 +278,12 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info, levels=(CWP,)):
     ep = {"t0": np.asarray(t0)}
     for sysn in systems:
         cw = wb[(wb.system == sysn) & wb.level.isin(levels)].sort_values("start_s")
+        cw = cw.drop_duplicates(["start_s", "end_s"])
         anyb = wb[wb.system == sysn]
         ic = ics[(ics.system == sysn) & ics.level.isin(levels)]
-        spans = list(zip(cw.start_s, cw.end_s))
-        any_spans = list(zip(anyb.start_s, anyb.end_s))
-        ic_t = np.sort(ic.time_s.to_numpy(float))
+        spans = merge_spans(zip(cw.start_s, cw.end_s))
+        any_spans = merge_spans(zip(anyb.start_s, anyb.end_s))
+        ic_t = np.unique(np.round(ic.time_s.to_numpy(float), 3))
         for k, v in ref_epochs(t0, n_sec, esec, spans, any_spans, ic_t).items():
             ep[f"{sysn}|{k}"] = v
         for name, (p, fs, lw, intr, primary) in probs.items():
@@ -271,7 +292,7 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info, levels=(CWP,)):
             pk = tm[peak_steps(p, fs)]
             m_in, m_any = inside(tm, spans), inside(tm, any_spans)
             units.append(dict(session=session, unit=unit, system=sysn, model=name, in_training_tvs_lab=intr,
-                              duration_s=dur, n_gaps=n_gaps, max_gap_s=max_gap, bout_s=float(cw.duration.sum()),
+                              duration_s=dur, n_gaps=n_gaps, max_gap_s=max_gap, bout_s=float(sum(b - a for a, b in spans)),
                               ref_steps=len(ic_t), mass_in=float(p[m_in].sum() / lw), mass_out=float(p[~m_any].sum() / lw),
                               mass_all=float(p.sum() / lw), peaks_in=int(inside(pk, spans).sum()),
                               peaks_out=int((~inside(pk, any_spans)).sum()), out_s=float((~m_any).sum() / fs)))
@@ -291,10 +312,10 @@ def score_unit(session, unit, w, wb, ics, models, epochs, info, levels=(CWP,)):
         if sysn != "INDIP":
             continue
         cw = wb[(wb.system == sysn) & wb.level.isin(levels)]
-        ic_t = np.sort(ics[(ics.system == sysn) & ics.level.isin(levels)].time_s.to_numpy(float))
+        ic_t = np.unique(np.round(ics[(ics.system == sysn) & ics.level.isin(levels)].time_s.to_numpy(float), 3))
         if "all3" in probs:
             p, fs = probs["all3"][0], probs["all3"][1]
-            info["align"] += alignment(unit, session, t0, xyz, p, fs, ic_t, list(zip(cw.start_s, cw.end_s)))
+            info["align"] += alignment(unit, session, t0, xyz, p, fs, ic_t, merge_spans(zip(cw.start_s, cw.end_s)))
     epochs[f"{session}|{unit}"] = ep
     return bouts, units
 
@@ -505,7 +526,8 @@ def prespecified(part, out, value="ape_mass_in", session="free_living", system="
 
 def sensitivity(units, meta, align, out):
     """The protocol's sensitivity analyses (i) and (iv), beside the primary.  (ii) needs its own scoring run
-    (--ref_levels cwp_micro) and (iii) is the MAPE_all column of the main table."""
+    (--ref_levels cwp_micro), and is a null -- MicroWB nests inside CWP, so the union is CWP; see REF_LEVELS.
+    (iii) is the MAPE_all column of the main table."""
     flagged = unit_flags(align[(align.session == "free_living") & (align.n_ref_steps >= 100)])
     bad = set(map(tuple, flagged.loc[flagged.flagged, ["cohort", "id", "unit"]].astype(str).to_numpy()))
     key = list(zip(units.cohort.astype(str), units.id.astype(str), units.unit.astype(str)))
@@ -690,8 +712,9 @@ def main():
                                               "run, so it does not overwrite the main one (summarise pools them all)")
     ap.add_argument("--ref_levels", choices=sorted(REF_LEVELS), default="cwp",
                     help="reference bout levels counted as walking: cwp (the protocol's primary analysis) or "
-                         "cwp_micro (sensitivity analysis (ii)).  A cwp_micro run must use its own --out "
-                         "directory: the model names are the same, so summarise would pool the two.")
+                         "cwp_micro (sensitivity analysis (ii), which is a null here -- MicroWB nests inside CWP, "
+                         "see REF_LEVELS).  A cwp_micro run must use its own --out directory: the model names are "
+                         "the same, so summarise would pool the two.")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--summarise", action="store_true")
     ap.add_argument("--list", action="store_true")

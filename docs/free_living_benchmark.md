@@ -104,6 +104,12 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
   claim is made only if the upper CI bound of the method's MAPE is below the reference disagreement.
 * Sensitivity analyses: (i) excluding alignment-flagged units; (ii) counting the MicroWB level as reference too; (iii) whole-recording
   totals (including out-of-bout steps) against INDIP totals; (iv) right-wrist participants removed.
+* **(ii) is a null by construction, established 2026-12-22.** The levels nest: a ContinuousWalkingPeriod groups consecutive
+  MicroWB bouts, so every MicroWB interval lies inside a CWP one and most repeat it exactly. Over the 100 free-living
+  participants the union of the two levels is 34.9384 h / 190,063 ICs against CWP's 34.9384 h / 190,071 ICs, so the
+  reference does not move; MicroWB alone would be a *smaller* reference (32.7 h / 179,407 ICs), not a larger one. The
+  analysis was written expecting MicroWB to add short bouts that CWP misses, which this dataset does not do. It is still
+  run, and reported as a null.
 
 ## 8. Leakage rules
 
