@@ -1,5 +1,5 @@
 """Re-score ElderNet's TVS output in the schema analysis/tvs_eval.py and analysis/stepcount_tvs.py share, so it can be
-pooled into the same tables (per_participant/<cohort>_<id>_eldernet_{units,bouts}.csv.gz, models eldernet / eldernet_e2e).
+pooled into the same tables (per_participant/<cohort>_<id>_eldernet_{units,bouts}.csv.gz, model eldernet).
 
 analysis/eldernet_tvs.py writes window- and bout-level files of its own; its headline numbers are therefore not computed
 the way every other method's are (steps inside CWP bouts padded by PAD_S, per participant). This adapter closes that gap.
@@ -7,18 +7,25 @@ the way every other method's are (steps inside CWP bouts padded by PAD_S, per pa
 Counting. ElderNet predicts a step count per 10 s window at a 1 s stride, so the windows overlap about tenfold and the
 counts must NOT be summed: on CHF_2079 the naive sum is 5551 steps against a 1189-step reference. Each window is instead
 read as a rate, pred_step_count / WINDOW_S steps per second spread over the window, and a span's count is that rate
-integrated over the span. Where k windows cover an instant the rate is their mean, so a uniformly walking stretch returns
-the window count itself. Windows with no step count (not walking) contribute zero.
+integrated over the span. Where several windows cover an instant the rate is the mean over the windows that have a step
+count; windows without one (ElderNet called them not walking) are left out of that mean rather than entered as zeros.
+That matters: entering them as zeros dilutes every bout towards its edges and roughly halves a participant's total
+(CHF_2079: 555 steps against a 1189-step reference, where gaitquality's own pipeline reports 1138). Checked against
+gaitquality's own per-bout totals on CHF_2079, this estimator returns 151.7 / 24.8 / 48.6 steps where it reports
+147 / 25 / 47.
 
-Two views, because ElderNet and the other methods do not count over the same stretches of time (see
-docs/free_living_benchmark.md section 3 and the ElderNet row of section 4):
-  eldernet      the rate integrated over every CWP bout, the denominator every other method is scored on.
-  eldernet_e2e  the same, but zeroed outside gaitquality's own detected bouts of >= 10 s (the end-to-end pipeline,
-                static filter on). This is the configuration whose participant totals run about +0.1% against INDIP
-                steps in bouts >= 10 s and about -9.8% against all INDIP steps; the gap is the bout detector, not the
-                counter, and keeping both views stops that difference from being read as accuracy.
-A bout-duration restriction is deliberately NOT baked in here: summary_bouts.csv carries `duration` for every model, so
-a >= 10 s comparison is a filter applied equally to all of them.
+One view, not two. The comparable view is the rate integrated over every CWP bout, the denominator every other method is
+scored on, and a >= 10 s restriction is deliberately NOT baked in: summary_bouts.csv carries `duration` for every model,
+so comparing on bouts of >= 10 s is a filter applied equally to all of them, which is the point of putting ElderNet in
+this schema at all.
+
+gaitquality's end-to-end pipeline (its own detected bouts, the configuration running about +0.1% against INDIP steps in
+bouts >= 10 s and about -9.8% against all INDIP steps) is NOT reproduced here. It cannot be rebuilt from the cached
+window files: gaitquality reports step counts for short bouts whose windows carry no step count at all in
+<cohort>_<id>_fl_windows.csv.gz (CHF_2079 has bouts of 12, 10 and 10 s credited 16, 12 and 11 steps over windows that
+are entirely empty), so any reconstruction here would be a guess at its internals dressed as a measurement. Those
+end-to-end numbers stay where they are computed, in analysis/eldernet_tvs.py's own summary, and are quoted as a
+pipeline-level figure rather than scored in this table.
 
 ElderNet was fine-tuned on TVS, so both rows stay tier D (in-sample, best case) regardless of what they score.
 
@@ -39,7 +46,6 @@ from tvs_eval import CWP, FS_IN, PAD_S, inside, participants, plv, read, uniform
 
 WINDOW_S = 10.0        # gaitquality WINDOW_SEC; windows advance 1 s at a time
 GRID_HZ = 15.0         # integration grid, as in tvs_eval's epoch grid
-MIN_E2E_BOUT_S = 10.0  # gaitquality reports bouts of at least this long
 
 
 def rate_grid(win, t0, dur):
@@ -47,16 +53,20 @@ def rate_grid(win, t0, dur):
 
     win: frame with start_s (window start, same clock as t0) and pred_step_count (steps in that 10 s window).
     At an instant covered by k windows the rate is the mean of their individual rates, so a stretch covered
-    uniformly integrates back to the window count rather than k times it.
+    uniformly integrates back to the window count rather than k times it. Only windows that carry a step count
+    enter the mean; a window ElderNet called not walking has no count and is skipped, not read as zero steps
+    (reading it as zero drags the mean down wherever walking and non-walking windows overlap, i.e. at every
+    bout edge, and roughly halves short bouts).
     """
     n = int(np.ceil(dur * GRID_HZ))
     t = t0 + np.arange(n) / GRID_HZ
-    num = np.zeros(n)      # summed rate of the windows covering each grid point
-    den = np.zeros(n)      # how many windows cover it
     if win.empty:
-        return t, num
-    starts = win.start_s.to_numpy(float)
-    counts = np.nan_to_num(win.pred_step_count.to_numpy(float), nan=0.0)
+        return t, np.zeros(n)
+    counted = win[win.pred_step_count.notna()]
+    if counted.empty:
+        return t, np.zeros(n)
+    starts = counted.start_s.to_numpy(float)
+    counts = counted.pred_step_count.to_numpy(float)
     i0 = np.searchsorted(t, starts)
     i1 = np.searchsorted(t, starts + WINDOW_S)
     # difference arrays: each window adds a constant over [i0, i1)
@@ -82,18 +92,6 @@ def mass_spans(t, r, spans):
     return float(r[inside(t, spans)].sum() / GRID_HZ)
 
 
-def e2e_mask(t, bouts, unit):
-    """True where t lies in a gaitquality bout of >= MIN_E2E_BOUT_S (static filter on)."""
-    if bouts.empty:
-        return np.zeros(len(t), bool)
-    b = bouts[(bouts.unit == unit) & (bouts.duration_s >= MIN_E2E_BOUT_S)]
-    if "filter" in b.columns:
-        b = b[b["filter"] == "on"]
-    if b.empty:
-        return np.zeros(len(t), bool)
-    return inside(t, list(zip(b.start_s, b.end_s)))
-
-
 def score_participant(cohort, pid, tvs, eld, out, force=False):
     stem = out / "per_participant" / f"{cohort}_{pid}_eldernet"
     if pathlib.Path(f"{stem}_done.json").exists() and not force:
@@ -111,8 +109,6 @@ def score_participant(cohort, pid, tvs, eld, out, force=False):
         if w.empty or win_all.empty:
             continue
         wb, ics = read(d / "wb.csv.gz"), read(d / "ics.csv.gz")
-        bpath = eld / "per_participant" / f"{cohort}_{pid}_fl_bouts.csv.gz"
-        eb = read(bpath) if (session == "free_living" and bpath.exists()) else pd.DataFrame()
         for unit, wu in w.groupby("unit", sort=False):
             wbu = wb[wb.unit == unit] if len(wb) else wb
             icu = ics[ics.unit == unit] if len(ics) else ics
@@ -122,10 +118,7 @@ def score_participant(cohort, pid, tvs, eld, out, force=False):
             t0, xyz, n_gaps, max_gap = uniform(wu)
             dur = len(xyz) / FS_IN
             t, r = rate_grid(win, t0, dur)
-            variants = {"eldernet": r}
-            if session == "free_living":
-                variants["eldernet_e2e"] = np.where(e2e_mask(t, eb, unit), r, 0.0)
-            for name, rr in variants.items():
+            for name, rr in {"eldernet": r}.items():
                 for sysn in sorted(wbu.system.unique()):
                     cw = wbu[(wbu.system == sysn) & (wbu.level == CWP)]
                     sysb = wbu[wbu.system == sysn]
@@ -156,7 +149,7 @@ def score_participant(cohort, pid, tvs, eld, out, force=False):
     pd.DataFrame(units).to_csv(f"{stem}_units.csv.gz", index=False)
     pd.DataFrame(bouts_out).to_csv(f"{stem}_bouts.csv.gz", index=False)
     pathlib.Path(f"{stem}_done.json").write_text(json.dumps(dict(cohort=cohort, id=pid,
-                                                                 models=["eldernet", "eldernet_e2e"])))
+                                                                 models=["eldernet"])))
 
 
 def main():
