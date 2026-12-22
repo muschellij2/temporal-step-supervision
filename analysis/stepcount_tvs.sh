@@ -12,4 +12,4 @@
 set -euo pipefail
 export PYTHONNOUSERSITE=1 OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4} MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4}
 PY=${PY:-$HOME/.conda/envs/stepcount/bin/python}
-"$PY" analysis/stepcount_tvs.py --tvs "${TVS:-data/tvs}" --out "${OUT:-analysis/cache/tvs_eval}"
+"$PY" analysis/stepcount_tvs.py --tvs "${TVS:-data/tvs}" --out "${OUT:-analysis/cache/tvs_eval}" ${REF_LEVELS:+--ref_levels $REF_LEVELS}
