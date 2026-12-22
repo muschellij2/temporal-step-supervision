@@ -297,10 +297,20 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
   **one contact per plate per trial**, so at most three labelled footfalls out of the ten-plus steps actually taken.
   The reference is vGRF, not step events. Useful for impact and placement work; not a step-count benchmark.
   (The Zenodo description says 757 trials / 584 matched where the paper says 492 validated / 395 triad-complete.)
-* **StrikeWatch** (Ling et al., IEEE AIoT 2025; `data/strikewatch`, CC-BY-NC-4.0). 12 participants, outdoor running,
-  wrist IMU. Blocking: the CSVs carry only `x,y,z,a` with **no timestamps and no step events** -- the sole label is
-  forefoot vs heel strike per recording, from the filename -- and the device was run at +-2 g, so **15-53% of samples
-  are railed** (25.3 min total). Not usable as ground truth, and marginal even for cadence plausibility.
+* **StrikeWatch** (Ling et al., IEEE AIoT 2025, arXiv 2510.24738v2, `pubs/`; `data/strikewatch`, MIT code /
+  CC-BY-NC-4.0 data). A custom 32 g wrist device, BMI323 IMU, 16 recruited and 12 released, two 1-minute outdoor
+  running sessions each (one instructed forefoot, one heel), 25.3 min in total. Three blocking problems, the first two
+  confirmed against the paper and the third measured here:
+  1. The released CSVs carry only `x,y,z,a` with **no timestamps and no step events**. The authors *did* label every
+     step, from iPhone video at 60 fps synchronised to the IMU -- "used to manually label each step as forefoot strike
+     or heel strike" -- but that timing is not in the release; the labels survive only as a per-file class, in the
+     filename. **This is the one dataset here that could be fixed by asking**: the per-step timings exist upstream.
+  2. The series are not continuous recordings. Transition periods and the walking between the two sessions were cut
+     and the remainder concatenated into two class pools, so cadence and inter-step intervals cross splice points.
+  3. The IMU was configured at **+-2 g** (stated in the paper, section IV). At running, that rails: **15-53% of samples
+     per recording** sit at the +-19.61 m/s^2 limit, and the paper's own Figure 4 shows signals flat-topped against it.
+     The paper does not list this as a limitation -- its task is forefoot-vs-heel classification (best mean F1 0.847),
+     for which clipped peaks evidently still carry signal. For counting or localising steps it is disqualifying.
 
 That leaves MAREA. The three HAR sets used for cadence plausibility (PAMAP2, WISDM 2019, RealWorld 2016;
 `analysis/har_running_eval.py`) have activity labels but no step labels, and agree with the MAREA ranking: at a true
