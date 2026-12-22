@@ -10,6 +10,8 @@ Models (all scored on the axes AS RECORDED; none chooses a rotation at test time
   released_clemson, released_oxwalk              the original authors' released CV folds, ensembled (mean probability);
                                                  each fold is also kept in the per-unit totals (released_<ds>_fXX)
   orient_<arm>                                   runs/orient/full/<arm>/full, three-cohort orientation arms; never saw TVS
+  eldernet, eldernet_windows                     ElderNet via analysis/eldernet_tvs_eval.py (same schema); fine-tuned on TVS
+                                                 free living, so flagged in_training_tvs_lab = True and reported separately
   fuller_<arm>                                   runs/orient_fuller/full/<arm>/full: trained WITH the TVS LAB trials of these same
                                                  participants (in_training_tvs_lab = True). Free living is a different session
                                                  but the same people and device, so it is not an independent test for these.
@@ -328,12 +330,71 @@ def detection_table(pp, session="free_living", system="INDIP"):
     return pd.DataFrame(rows)
 
 
+MID_MAX_LAG_S = 10.0   # the mid-lag search bound in alignment(); |mid lag| at the bound means the true lag is outside it
+
+
+def unit_flags(al):
+    """Per-unit clock-alignment QC (see docs/free_living_benchmark.md section 3).
+
+    A unit is flagged if its median |coarse lag| > 5 s, its median |mid lag| > 1 s, or its mid lag drifts.
+    The drift test is noise-aware: free-living units give a median of 5 usable segments over ~2 h, so the
+    standard error of the fitted slope (median ~0.49 s/h) is about five times the 0.1 s/h threshold the
+    spec originally named, and a fixed threshold flags ~80% of units on noise alone. Drift therefore counts
+    only when the slope exceeds 0.1 s/h AND differs from zero at |t| > 2. The fixed-threshold verdict is kept
+    as f_drift_fixed so the amendment stays auditable."""
+    out = []
+    for (co, pid, unit), g in al.groupby(["cohort", "id", "unit"]):
+        g = g.sort_values("seg_start_s")
+        mid = g.dropna(subset=["mid_lag_s"])
+        med_mid = float(np.nanmedian(np.abs(g.mid_lag_s))) if len(mid) else np.nan
+        med_coarse = float(np.nanmedian(np.abs(g.coarse_lag_s))) if g.coarse_lag_s.notna().any() else np.nan
+        b = se = t = np.nan
+        if len(mid) >= 3:
+            x, y = mid.seg_start_s.values / 3600.0, mid.mid_lag_s.values
+            sxx = float(((x - x.mean()) ** 2).sum())
+            if sxx > 0:
+                b, a0 = np.polyfit(x, y, 1)
+                resid = y - (b * x + a0)
+                s2 = float((resid ** 2).sum()) / (len(x) - 2)
+                se = float(np.sqrt(s2 / sxx))
+                t = b / se if se > 0 else np.nan
+        out.append(dict(cohort=co, id=pid, unit=unit, n_seg=len(g), n_seg_mid=len(mid),
+                        span_h=float(g.seg_start_s.max() - g.seg_start_s.min()) / 3600.0,
+                        med_abs_coarse_s=med_coarse, med_abs_mid_s=med_mid,
+                        drift_s_per_h=b, drift_se=se, drift_t=t))
+    f = pd.DataFrame(out)
+    if f.empty:
+        return f
+    f["f_coarse"] = f.med_abs_coarse_s > 5
+    f["f_mid"] = f.med_abs_mid_s > 1
+    f["f_saturated"] = f.med_abs_mid_s >= MID_MAX_LAG_S - 1e-9   # lag outside the +-10 s search window
+    f["f_drift"] = (f.drift_s_per_h.abs() > 0.1) & (f.drift_t.abs() > 2)
+    f["f_drift_fixed"] = f.drift_s_per_h.abs() > 0.1             # the spec's original, noise-dominated test
+    f["flagged"] = f[["f_coarse", "f_mid", "f_drift"]].any(axis=1)
+    return f
+
+
+def align_report(f):
+    if f.empty:
+        return "free-living alignment: no units with usable segments"
+    n = len(f)
+    return ("free-living alignment QC, per unit (n=%d with a segment of >=100 reference steps)\n"
+            "  flagged %d (%.0f%%): coarse |lag| > 5 s %d, mid |lag| > 1 s %d, drift %d "
+            "(of which lag outside the +-10 s search window: %d)\n"
+            "  drift slope SE: median %.3f s/h vs the 0.1 s/h threshold; the fixed threshold alone "
+            "would flag %d units (%.0f%%), %d of them with a slope indistinguishable from zero"
+            % (n, int(f.flagged.sum()), 100 * f.flagged.mean(), int(f.f_coarse.sum()), int(f.f_mid.sum()),
+               int(f.f_drift.sum()), int(f.f_saturated.sum()), float(f.drift_se.median()),
+               int(f.f_drift_fixed.sum()), 100 * f.f_drift_fixed.mean(),
+               int((f.f_drift_fixed & ~f.f_drift).sum())))
+
+
 def summarise(a):
     pp = a.out / "per_participant"
     cat = lambda n: pd.concat([read(f) for f in sorted(pp.glob(f"*_{n}.csv.gz"))], ignore_index=True)  # noqa: E731
     units, bouts, align = cat("units"), cat("bouts"), cat("align")
     meta = pd.DataFrame([json.loads(f.read_text()) for f in sorted(pp.glob("*_done.json"))
-                         if "_stepcount_" not in f.name and "_walking_" not in f.name])   # comparators write their own
+                         if not any(k in f.name for k in ("_stepcount_", "_walking_", "_eldernet_"))])  # comparators write their own
     meta["id"] = meta["id"].astype(str)
     for df in (units, bouts, align):
         df["id"] = df["id"].astype(str)
@@ -383,12 +444,13 @@ def summarise(a):
                                         coarse_lag_median=("coarse_lag_s", "median"),
                                         coarse_abs_gt5=("coarse_lag_s", lambda x: float((x.abs() > 5).mean())))
     al.to_csv(a.out / "summary_align.csv")
-    drift = align[align.session == "free_living"].groupby(["cohort", "id", "unit"]).apply(
-        lambda d: np.polyfit(d.seg_start_s / 3600, d.mid_lag_s, 1)[0] if len(d) >= 3 else np.nan).rename("drift_s_per_h")
+    flags = unit_flags(align[align.session == "free_living"])
+    flags.to_csv(a.out / "summary_align_flags.csv", index=False)
+    drift = flags.set_index(["cohort", "id", "unit"]).drift_s_per_h
     drift.reset_index().to_csv(a.out / "summary_drift.csv", index=False)
     pd.set_option("display.width", 220)
     L += ["", "=== clock alignment (lag of the wrist stream vs INDIP; + = wrist late) ===", al.round(3).to_string(),
-          f"free-living drift, s per hour: median {drift.median():.3f}, |drift| > 0.1 s/h in {(drift.abs() > 0.1).mean():.0%} of units",
+          align_report(flags),
           "", "=== participant level (count inside CWP bouts; MAPE %, mean over participants) ===",
           s.round(1).to_string(index=False), "", "=== agreement of participant totals (free living / lab) ===",
           agree.round(2).to_string(index=False), "", "=== walking detection, 1 s epochs (free living, INDIP) ===",

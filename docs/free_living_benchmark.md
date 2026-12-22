@@ -34,8 +34,25 @@ against a multi-sensor foot-worn reference, and is the error within the error of
   segments with at least 100 reference steps (with fewer, both estimates are noise). Expected: coarse lag ~0 and no trend
   in the lag along the recording. The fine lag is ambiguous by about one step period (the signal is periodic), so offset and
   drift come from a mid-scale lag: step probability and reference steps both smoothed to a rate (Gaussian, sd 1 s), +-10 s.
-  A unit is flagged if its median |coarse lag| > 5 s, its median |mid lag| > 1 s, or the mid lag drifts by more than 0.1 s per hour;
+  A unit is flagged if its median |coarse lag| > 5 s, its median |mid lag| > 1 s, or the mid lag drifts (see the amendment below);
   flagged units are reported and excluded in a sensitivity analysis.
+
+  **Amendment 1 (2026-12-21), drift criterion.** As first written this section flagged a unit whose mid lag drifted by more than
+  0.1 s/h. On the completed free-living run that test flagged 62 of 95 units (74 of 95 flagged overall), which is far more than the
+  "reported and excluded in a sensitivity analysis" role the criterion is given. The cause is that the threshold is below the
+  estimator's own noise: a free-living unit yields a median of 5 segments with >= 100 reference steps over a ~2 h span, so the
+  median standard error of the fitted slope is 0.494 s/h, about five times the threshold, and 75 of 77 units have a standard error
+  larger than the threshold itself. Only 10 units have a slope that differs from zero at |t| > 2. The fixed threshold therefore
+  measures sampling noise, not clock drift.
+
+  The criterion is replaced by a noise-aware one: **drift is flagged when the fitted slope exceeds 0.1 s/h *and* differs from zero
+  at |t| > 2** (t = slope / its standard error, from the least-squares fit of mid lag on segment time). The 0.1 s/h effect size is
+  kept, so the amendment only adds the requirement that the data can resolve it. The original verdict is retained per unit as
+  `f_drift_fixed` in `summary_align_flags.csv` so the change is auditable, and a unit whose median |mid lag| sits at the +-10 s
+  search bound is additionally marked `f_saturated` (its true lag lies outside the search window, so its slope is meaningless).
+
+  This amendment was made after the alignment QC was read but before any accuracy result was used, and it changes only which units
+  enter the alignment sensitivity analysis. It does not touch any endpoint, estimator or comparison.
 
 ## 4. Methods compared
 
