@@ -10,7 +10,7 @@ authors' own code: training subjects = all - test (metrics_fold.csv) - validatio
 then compute_fold_bin_minmax_from_xyz (p0.5/p99.5). Each is checked against the 6-decimal values printed in
 training.log ("Fold per-axis BIN ranges"). The log values alone are NOT good enough: AX3 samples are quantised and
 many sit exactly on raster bin edges, so a <1e-6 range change moved fold-1 subject P21 by 20 %
-(tests/check_released_parity.py). Without --oxwalk_root data the log values are used, with a warning.
+(tests/check_released_parity.py). Without that data the script now stops rather than silently using the log values (--allow_log_ranges overrides).
 The source folder is never modified. These are held-out CV models (each fold model never saw its own
 test subjects); there is no released model trained on all participants.
 """
@@ -73,6 +73,9 @@ def main():
     ap.add_argument("--zip", default=str(ROOT / "runs/temporal-step-supervision-main-weights.zip"))
     ap.add_argument("--src", default=str(ROOT / "runs/temporal-step-supervision-main-weights"))
     ap.add_argument("--out", default=str(ROOT / "runs/released"))
+    ap.add_argument("--allow_log_ranges", action="store_true",
+                    help="proceed with the 6-decimal training.log OxWalk ranges when the wrist data is absent "
+                         "(degraded: breaks released-model parity on some subjects)")
     ap.add_argument("--oxwalk_root", default=str(ROOT / "data/oxwalk/OxWalk_Dec2022/Wrist_25Hz"),
                     help="original OxWalk Wrist_25Hz CSVs (x,y,z identical to the realigned-label copy)")
     a = ap.parse_args()
@@ -89,9 +92,18 @@ def main():
     if Path(a.oxwalk_root).exists():
         ranges = exact_oxwalk_ranges(a.oxwalk_root, ox_dirs, ranges)
         print("OxWalk ranges: recomputed exactly from the data (all 10 folds agree with training.log)")
+    elif a.allow_log_ranges:
+        print(f"WARNING: {a.oxwalk_root} not found - using the 6-decimal training.log ranges because "
+              "--allow_log_ranges was passed; held-out predictions can then differ by up to ~20 % for some "
+              "subjects (bin-edge sensitivity), and tests/check_released_parity.py will fail on OxWalk")
     else:
-        print(f"WARNING: {a.oxwalk_root} not found - using the 6-decimal training.log ranges; held-out "
-              "predictions can then differ by up to ~20 % for some subjects (bin-edge sensitivity)")
+        raise SystemExit(
+            f"ERROR: {a.oxwalk_root} not found, so the OxWalk raster ranges cannot be recomputed from the data.\n"
+            "Falling back to the 6-decimal training.log ranges silently produces weights that miss the authors'\n"
+            "held-out predictions by up to ~20 % on some subjects (fold 1 / P21), which is why this is now an error\n"
+            "rather than a warning: it went unnoticed once because the fold folders look complete either way.\n"
+            "Copy the OxWalk wrist data to that path, or pass --oxwalk_root, or pass --allow_log_ranges if you\n"
+            "really want the degraded ranges.")
 
     for ds, (sub, n) in SUB.items():
         for k in range(1, n + 1):
