@@ -136,6 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
+| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
@@ -209,6 +210,14 @@ worse on both endpoints here -- 34.0 vs 28.4 in-bout, 25.9 vs 21.7 whole-recordi
 currently prefers RF), and carry the whole-recording bias (MPE about -13%, a systematic undercount) into the
 sensitivity analysis rather than treating the counts as unbiased.
 
+The SSL-over-RF point is much sharper than the TVS numbers alone suggest, and section 11 is why: on MAREA, **RF returns
+exactly zero steps for 19 of 29 running recordings**, because its walk detector fires on 11.9% of running windows
+against 99.9% of walking windows. NHANES participants who run therefore contribute a daily total with the running
+deleted, while otherwise-identical walkers do not. That is not noise and not a scale factor -- it is a *differential*
+undercount keyed to an activity that correlates with fitness, age and health, i.e. with mortality itself. Running
+`stepcount_rf` as first choice in `07_gaitquality_mortality.R` builds that structure directly into the exposure. SSL has
+no such hole (running MAPE 2.0%). This single finding is the strongest reason to switch, independent of the TVS result.
+
 **The operational pitfall.** Both projects run as large Slurm arrays under one user, and JHPCE caps per *user*, not per
 project: the `shared` QOS allows `cpu=400, mem=2.50T`, and only the `normal` QOS is held, so there is no second pool.
 This bit twice on 2026-12-22. First `QOSMaxMemoryPerUser`: a ~151-job array at 17 G each reserved the full 2.50 T and
@@ -217,3 +226,87 @@ Then `QOSMaxCpuPerUserLimit`: 23 `metron-*` jobs at 16 cpus each held 368 of the
 stepcount tasks pending. Neither failed loudly -- jobs simply sat in `PENDING` with a reason string nobody reads. Check
 `squeue -u $USER -h -t PENDING -o "%j %r" | sort | uniq -c` before concluding a TVS array is stuck, and stagger the two
 projects' arrays rather than running both at full width.
+
+## 11. Running: an external check, not part of this benchmark
+
+Everything in sections 1-10 is about walking. This section records a separate, **unregistered** result on other
+datasets. It is not a TVS analysis and must never be pooled with one.
+
+### TVS contains no running
+
+The lab battery tops out at walking cadence. The manifest's `steps_per_min` is `60 * n_steps / bout_s`, and bouts run
+first-step to last-step, so *n* steps span *n-1* intervals: on a short bout this overstates cadence badly. Every
+apparently fast recording is a fragment -- the maximum, COPD 1051 Test7, is **6 steps in 1.8 s** (202 spm by the
+manifest, 168 by step interval); Test7 bouts average 3.8 s and 7.8 steps. Restricting to bouts of >=10 s and >=12 steps
+still leaves 335 of 675 lab recordings, and over those the maximum cadence anywhere in TVS lab is **120 spm**, p99 118,
+none above 140. Free living is lower still (max 140 spm, no bout above 2 m/s). There is no running and no usable
+high-cadence stratum. An earlier note in this project claimed Test7 gave one; that was reading the short-bout artifact.
+
+### What the estimators do on running
+
+MAREA (`data/marea`, heel strikes from shoe FSRs) is the only wrist dataset with per-step ground truth during running.
+Median % count error, each model scored on the identical time span with truth matched to it
+(`analysis/marea_stepcount.py --summarize` -> `analysis/cache/marea_running_summary.csv`):
+
+| method | walking (4 conditions, 110-122 spm) | indoor_run | treadmill_run | outdoor_run |
+|:--|--:|--:|--:|--:|
+| | | *150 spm* | *150 spm* | *166 spm* |
+| `stepcount_ssl` | -10.1 | -1.2 | -2.2 | -2.0 |
+| `stepcount_rf` | -12.5 | **-100.0** | **-100.0** | **-100.0** |
+| `clemson` | -8.2 | -26.2 | -19.7 | -32.9 |
+| `combined` | -5.9 | -45.2 | -29.8 | -36.9 |
+| `oxwalk` | +3.2 | -87.9 | -91.6 | -94.8 |
+
+n = 29 running recordings from 19 subjects; 39 walking recordings. Every model is within about 12% on walking, so the
+running column is a within-model contrast, not a between-model one.
+
+**`stepcount_rf` returns exactly zero steps on 19 of 29 running recordings.** The cause is the walk detector, not the
+counter: it fires on **11.9%** of running windows against **99.9%** of walking windows. RF does not miscount running,
+it classifies running as non-walking and zeroes it. `stepcount_ssl`, whose detector fires on 98.9% of running windows,
+is the one method here that is accurate on running (median MAPE 2.0%) -- plausibly because its encoder was pretrained
+on unlabelled UK Biobank free-living data, which contains running, while the supervised U-Nets saw walking corpora only.
+
+*Implementation check.* These stepcount numbers reproduce the published MAREA **walking** totals in
+`analysis/cache/koffman_marea_totals.csv` to within 1.8 points on all eight comparisons (e.g. SSL outdoor_walk ours
+-5.4 vs published -5.2; RF treadmill_walk -14.6 vs -14.4). That file has no running rows, so there is no published
+comparator for the running column. The 450-step gap between RF's zero and the truth is three orders of magnitude
+outside the harness's demonstrated agreement.
+
+**It is a training-corpus property, not an architectural limit.** The held-out ablation (`scripts/cv_with_marea.py`,
+`analysis/cache/cv_marea/`) changes only whether MAREA is in training: running MPE goes from **-54.2 / -50.0 / -46.7**
+(no_marea) to **+3.6 / +0.5 / +3.4** (with_marea), while walking barely moves. This is why `all3` is the released
+recipe plus running data.
+
+Two further modes, both documented in `README.md` and `analysis/marea_segmentation.py`, are invisible to a count metric:
+a **walking-tempo lock** (`combined` and the no_marea arm settle near 100-112 spm regardless of a true 150-180) and
+**saturation** (with running in training the probability exceeds 0.5 for most of a running bout, so the hard-switch
+decoder merges steps and finds 17% of them while the count stays right). Event F1 at +-0.25 s cannot show the latter:
+events shifted by half a step score identically at every tolerance. This is the same failure of a metric to measure what
+it appears to measure as the endpoint result in section 10, in a different guise.
+
+### Why almost nobody has reported this
+
+Wrist accelerometry plus per-step ground truth during running barely exists. Two candidate datasets were obtained and
+examined on 2026-12-22, and **neither can support a step-count comparison**:
+
+* **MoveSmart** (Ghaffarzadeh et al., *Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
+  Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch wrist + waist at ~100 Hz with AMTI force plates at
+  1000 Hz, 10 adults, walking/jogging/running/heel drops/step drops. Blocking: trials are **~5 s** (203 running and
+  jogging wrist trials, 17.0 min in total, median 4.8-5.0 s, only 4 trials >=10 s) -- shorter than stepcount's 10 s
+  window and far shorter than the U-Nets' 60 s window -- and the force plates are an overground runway capturing
+  **one contact per plate per trial**, so at most three labelled footfalls out of the ten-plus steps actually taken.
+  The reference is vGRF, not step events. Useful for impact and placement work; not a step-count benchmark.
+  (The Zenodo description says 757 trials / 584 matched where the paper says 492 validated / 395 triad-complete.)
+* **StrikeWatch** (Ling et al., IEEE AIoT 2025; `data/strikewatch`, CC-BY-NC-4.0). 12 participants, outdoor running,
+  wrist IMU. Blocking: the CSVs carry only `x,y,z,a` with **no timestamps and no step events** -- the sole label is
+  forefoot vs heel strike per recording, from the filename -- and the device was run at +-2 g, so **15-53% of samples
+  are railed** (25.3 min total). Not usable as ground truth, and marginal even for cadence plausibility.
+
+That leaves MAREA. The three HAR sets used for cadence plausibility (PAMAP2, WISDM 2019, RealWorld 2016;
+`analysis/har_running_eval.py`) have activity labels but no step labels, and agree with the MAREA ranking: at a true
+~150-180 spm, `oxwalk` reports 5 / 14 / 12 spm, `stepcount_rf` 0 / 59 / 145, `combined` 111 / 92 / 101, `clemson`
+137-141 everywhere, while `stepcount_ssl` (146 / 146 / 150) and `all3` (139-150) track it.
+
+So the claim to make is **not** "wrist step counters fail on running" -- SSL is an existence proof against that. It is
+that **failure on running tracks the training corpus, is total rather than graded in the detector-gated methods, and is
+unmeasurable on every public wrist dataset but one.**
