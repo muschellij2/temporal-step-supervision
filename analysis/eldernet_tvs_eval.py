@@ -14,6 +14,9 @@ There are no step events, so peaks_* equal mass_* and plv is missing.
                     over the bout. Steps outside bouts >= 10 s are not counted, by design.
   eldernet_windows  no bout rule: second s gets the mean of round(step_count) / 10 over the DETECTED windows
                     covering it (0 if none). Separates detection + counting from gaitquality's 10-s bout rule.
+step_count is predicted here for every window. The window files of analysis/eldernet_tvs.py carry it only for windows
+inside INDIP bouts, so they cannot be summed for counting: on CHF_2079, 16 of gaitquality's 32 bouts (253 of its 1138
+steps) have no counted window there.
 Free living uses the dlgi static-window filter (Otsu threshold over the recording); lab trials are too short for
 the threshold, so the filter is off there (as in analysis/eldernet_tvs.py).
 
