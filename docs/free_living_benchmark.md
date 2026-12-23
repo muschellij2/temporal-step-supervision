@@ -136,6 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
+| figures | `analysis/figures.py` -> `analysis/fig_endpoints.{png,pdf}` (reported vs reference steps per participant on both endpoints, plus the matched held-out contrast) and `analysis/fig_running.{png,pdf}` (reported vs true cadence per MAREA recording, small multiples by method) |
 | running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` (stepcount env, then `--unet`) -> `strikewatch_stepcount.csv`; `analysis/clip_length_bias.py` -> `clip_length_bias.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
