@@ -136,7 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
-| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` -> `strikewatch_stepcount.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
+| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` (stepcount env, then `--unet`) -> `strikewatch_stepcount.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
@@ -174,6 +174,20 @@ Supporting, and weaker: MicroWB nests inside CWP in this dataset, which anyone r
   against -22.8 on the in-bout endpoint. The `place16` and `vm_mirror` tier E arms do not reverse significantly
   (-11.6 Holm p = 0.420; -11.8 Holm p = 0.098; +0.5 and -1.8, both p = 1.000). The collapse is a property of the
   unaugmented free-living-trained model, not of tier E as a class.
+
+* *The decoder.* This one is the sharpest, because the in-bout result looks unanswerable on its own. Against
+  probability mass, the peak decoder improves free-living in-bout MAPE on **46 of 46** U-Net variants, by a mean of
+  10.4 points (median 9.4, range 4.1-20.8) -- a result clean enough to look like grounds for promoting it from its
+  pre-specified secondary role. On the whole recording it is **worse on 41 of 46**, by a mean of 16.6 points
+  (`analysis/cache/tvs_eval/summary_models_peaks_all.csv`; `peaks_all = peaks_in + peaks_out`, exact here because
+  MicroWB nests inside CWP so the two span sets coincide, verified to within 0.002 steps). `all3` goes 42.1 -> 30.6
+  in-bout and 39.9 -> **61.7** whole-recording; `orient_xyz` 40.9 -> 28.1 and 41.9 -> **68.0**. The sign of
+  `MPE_all_peaks` says why: mass under-counts outside bouts and peaks over-count, by 50-61% of the reference total
+  for the raw arms. The exceptions are the models that already under-fire -- `orient_xyz_place16` (33.3 -> 25.6) and
+  `fuller_xyz_place16` (25.7 -> 23.0) improve on both. In lab, where almost all of the recording is walking, the peak
+  decoder wins on both endpoints (`all3` 42.1 -> 32.1 whole-recording). So the decoder's advantage is real wherever
+  there is walking, and its cost falls on the non-walking time that dominates a free-living day. **The peak decoder
+  should stay a secondary estimator.**
 
 The whole-recording endpoint is also **markedly noisier**: stepcount_ssl vs all3 is -13.7 [-17.2, -10.0] in-bout but
 -18.2 [-35.1, -5.6] on the whole recording, and stepcount_rf, significant in-bout, is not on the whole recording
@@ -283,6 +297,25 @@ different participants, outdoor rather than treadmill or corridor (`analysis/str
 Per participant RF is near-binary -- six sit at 0.00-0.03 and four at 0.88-1.00 -- so it is not grading running as
 marginal, it is switching off for some runners entirely. SSL reports 147 spm where it accepts, a running cadence.
 
+*The whole ordering replicates, not just the detector.* The U-Nets have no gate, so cadence is readable from every
+recording without a step reference (`--unet`). Reported cadence on the same 24 recordings, against a running cadence
+of roughly 150-180 steps/min:
+
+| method | median reported cadence | min | max | MAREA running count error |
+|:--|--:|--:|--:|--:|
+| `all3` (trained with running) | **157 spm** | 102 | 166 | +1.8% (held out) |
+| `stepcount_ssl` | 145 | 0 | 165 | -2% |
+| `clemson` | 139 | 85 | 146 | -20 to -33% |
+| `combined` | 99 | 8 | 132 | -30 to -45% |
+| `stepcount_rf` | 4 | 0 | 151 | -100% |
+| `oxwalk` | 4 | 1 | 17 | -88 to -95% |
+| `eldernet` (end to end) | 203 steps in 25.3 min | | | -100% (gated) |
+
+The rank order is identical to MAREA's on a different device, different participants and a different setting, with a
+different readout (cadence rather than counted steps) and no step reference at all. `combined`'s 99 spm is the
+walking-tempo lock caught in the open: it reports a plausible *walking* cadence for a running signal, which no count
+check would flag as wrong.
+
 On StrikeWatch the clipping is **confounded with acceptance**: RF accepts the *more* clipped recordings (r = 0.57;
 mean clipping 0.29 where it accepts vs 0.20 where it rejects) and SSL the less clipped (r = -0.61). That confound has
 since been resolved directly, and the answer matters.
@@ -388,15 +421,30 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
   Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch left wrist + waist at ~100 Hz with a force plate
   at 1000 Hz, 10 adults aged 26-41, walking / jogging / running / heel drops / step drops. The running is genuinely
   fast -- timing-gate speeds are 1.32 +- 0.18, **2.47 +- 0.34** and **3.71 +- 0.52 m/s** for walk, jog and run, well
-  past anything in MAREA -- which makes it a real loss that it cannot be used. Two independent blockers:
+  past anything in MAREA -- which makes it a real loss that it cannot be used. Three blockers, the third of which corrects an
+  earlier error here:
   1. Trials are a **single pass of a 10 m walkway**, so ~5 s of signal: 203 running and jogging wrist trials, 17.0 min
-     in total, median 4.8-5.0 s, only 4 trials >=10 s. That is shorter than stepcount's and ElderNet's 10 s window and
-     far shorter than the U-Nets' 60 s window, so no model here can score a trial as recorded. Stitching trials would
-     manufacture the continuity the protocol deliberately lacks.
-  2. There is no step reference even in principle. A **single AMTI OR6-7 plate** was used and "participants were
-     instructed to contact the plate with their right foot during locomotor passes" -- so the ground truth is
-     **one deliberate footfall per trial**, out of the ten or more steps actually taken, and the measured quantity is
-     vGRF rather than a step event.
+     in total, median **4.90 s**, only 4 trials >=10 s (re-measured from the files; the timestamps are in ms). That is
+     shorter than stepcount's and ElderNet's 10 s window, so neither can score a trial as recorded. Stitching trials
+     would manufacture the continuity the protocol deliberately lacks.
+  2. The U-Nets are fully convolutional and *do* run on a 5 s clip, but at that length they are no longer measuring
+     what they measure on a recording. On MAREA walking, where the truth is known, clipping to 5 s costs `all3`
+     **13 points** of undercount and `clemson` **14** relative to the whole recording (0.0 -> -13.0 and -8.1 -> -22.4;
+     `analysis/clip_length_bias.py`). A 5 s trial also contains the approach and the deceleration, not only steady
+     locomotion, which deflates any count-over-duration estimate further.
+  3. The force-plate reference is better than first reported here but still does not validate. **Correction:** the
+     earlier claim of "a single AMTI OR6-7 plate, one deliberate footfall per trial" is **wrong**. There are
+     **three** AMTI BP600900-6-2000 plates on a Gen 5 amplifier (serials 4853.1 / 4854.1 / 4855.1, one per `_f_7` /
+     `_f_6` / `_f_8` file), and a running trial registers a median of **3** contacts across them (max 4), giving 2-3
+     consecutive step intervals. Running trials yield 0.362 s between consecutive contacts = **166 steps/min**, a
+     credible running cadence. But the walking control fails: the same construction gives a median **79.5 steps/min**
+     for walking, where ~110 is expected, so consecutive plate contacts are evidently not consecutive steps at
+     walking stride length. A reference that is wrong on the easy condition cannot be trusted on the hard one.
+
+  Measured anyway, for the record (`analysis/movesmart_cadence.py`, subject x activity, no trial pairing -- the Apple
+  Watch epoch timestamps and the plate `TIME_STAMP` headers disagree by 1.5-2.5 min with no constant offset): every
+  U-Net reads 37-46% below the plate reference on **walking** as well as running, where MAREA puts the same models
+  within ~8% on walking. The walking disagreement is the tell that this is measurement error, not a finding.
 
   Excellent for impact, vGRF and wrist-vs-waist placement work, which is what it was built for. (Note two
   inconsistencies for anyone reusing it: the Zenodo description says 757 trials / 584 matched where the paper says 492
