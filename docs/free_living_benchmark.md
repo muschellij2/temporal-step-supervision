@@ -136,7 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
-| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv` |
+| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` -> `strikewatch_stepcount.csv` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
@@ -271,6 +271,25 @@ it classifies running as non-walking and zeroes it. `stepcount_ssl`, whose detec
 is the one method here that is accurate on running (median MAPE 2.0%) -- plausibly because its encoder was pretrained
 on unlabelled UK Biobank free-living data, which contains running, while the supervised U-Nets saw walking corpora only.
 
+*The rejection replicates externally.* StrikeWatch cannot give step accuracy, but the broken thing on MAREA is a
+*detector*, and that needs only the knowledge that every sample is running. On its 24 recordings -- different device,
+different participants, outdoor rather than treadmill or corridor (`analysis/strikewatch_stepcount.py`):
+
+| method | mean walk fraction | recordings with walk fraction < 0.5 | recordings given zero steps | median cadence |
+|:--|--:|--:|--:|--:|
+| `stepcount_rf` | 0.41 | **14 / 24** | **12 / 24** | 4 spm |
+| `stepcount_ssl` | 0.87 | 3 / 24 | 2 / 24 | 145 spm |
+
+Per participant RF is near-binary -- six sit at 0.00-0.03 and four at 0.88-1.00 -- so it is not grading running as
+marginal, it is switching off for some runners entirely. SSL reports 147 spm where it accepts, a running cadence.
+
+Two limits on this check, both real. The clipping (point 3 below) is **confounded with acceptance**: RF accepts the
+*more* clipped recordings (r = 0.57; mean clipping 0.29 where it accepts vs 0.20 where it rejects) and SSL the less
+clipped (r = -0.61). Clipping presumably tracks running intensity, so the two cannot be separated at n = 12. And a
+detector's behaviour on railed signal need not match its behaviour on the +-6-8 g devices used in NHANES. This
+corroborates the direction of the MAREA result on independent data; it does not isolate the mechanism, and MAREA
+remains the only place the mechanism was measured against ground truth.
+
 *Implementation check.* These stepcount numbers reproduce the published MAREA **walking** totals in
 `analysis/cache/koffman_marea_totals.csv` to within 1.8 points on all eight comparisons (e.g. SSL outdoor_walk ours
 -5.4 vs published -5.2; RF treadmill_walk -14.6 vs -14.4). That file has no running rows, so there is no published
@@ -329,6 +348,9 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
      magnitude. The paper's own Figure 4 shows the signals flat-topped against the limit.
      The paper does not list this as a limitation -- its task is forefoot-vs-heel classification (best mean F1 0.847),
      for which clipped peaks evidently still carry signal. For counting or localising steps it is disqualifying.
+
+  It is still good for exactly one thing, used above: **detector rejection**, which needs no step reference, only the
+  knowledge that every sample is running. Scored that way it reproduces the MAREA ordering on independent data.
 
 That leaves MAREA. The three HAR sets used for cadence plausibility (PAMAP2, WISDM 2019, RealWorld 2016;
 `analysis/har_running_eval.py`) have activity labels but no step labels, and agree with the MAREA ranking: at a true
