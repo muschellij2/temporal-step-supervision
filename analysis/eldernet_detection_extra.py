@@ -24,6 +24,15 @@ Detection is scored with the static filter on (dlgi) and off; these recordings a
 case where the filter dropped walking on OxWalk. Step count and cadence (ref 6 x steps; and 60 / median step
 interval) are scored on dense windows, cadence at max_mu 150 (gaitquality >= 0.2.0) and 160 (the paper).
 Outputs: windows.csv.gz, recordings.csv, summary.txt
+
+Two flags for the StrikeWatch clipping ablation (docs/free_living_benchmark.md section 11):
+  --clip 2.0      clip every axis to +-2 g before preprocessing. MAREA is natively +-8.16 g with nothing at
+                  that rail, so this manufactures a StrikeWatch-class (BMI323 at +-2 g) device and changes
+                  nothing else. Clemson is 15 Hz and not part of that ablation; --clip implies --only MAREA.
+  --force-heads   run the step and cadence heads on every window, not only on windows inside a reference bout.
+                  The `dense` column still marks the bout-interior windows, so filtering on it reproduces the
+                  unforced numbers exactly. Needed for any recording with no step reference (StrikeWatch; see
+                  analysis/eldernet_strikewatch.py), where `dense` is empty and the heads would never fire.
 """
 import argparse
 import sys
@@ -45,9 +54,11 @@ def ref_bouts(t, max_gap=2.0, min_len=10.0):
     return [(t[i], t[j]) for i, j in zip(a, b) if t[j] - t[i] >= min_len]
 
 
-def marea_recordings():
+def marea_recordings(clip=None):
     d = pd.read_csv(ROOT / "data/marea.csv.gz", usecols=["X", "Y", "Z", "id_subject", "cat_activity", "ind_step",
                                                           "sample_rate"])
+    if clip is not None:
+        d[["X", "Y", "Z"]] = d[["X", "Y", "Z"]].clip(-clip, clip)
     d["act"] = d.cat_activity.fillna("NA")
     block = ((d.act != d.act.shift()) | (d.id_subject != d.id_subject.shift())).cumsum()
     for _, g in d.groupby(block, sort=False):
@@ -75,7 +86,7 @@ def clemson_recordings():
         yield dict(dataset="Clemson", subject=d.parent.name, condition=d.name, kind="walk"), raw, 15.0, steps
 
 
-def run_recording(gp, models, s_on, s_off, meta, xyz, fs, step_t):
+def run_recording(gp, models, s_on, s_off, meta, xyz, fs, step_t, force_heads=False):
     n = len(xyz)
     idx = pd.to_datetime(np.arange(n) / fs, unit="s")
     raw = pd.DataFrame(xyz, columns=["x", "y", "z"], index=idx)
@@ -104,7 +115,7 @@ def run_recording(gp, models, s_on, s_off, meta, xyz, fs, step_t):
     out["pred_walking"] = gp.detect_gait(acc, models["gait_detection"], dev, s_on, info, verbose=False)
     out["pred_walking_nofilter"] = gp.detect_gait(acc, models["gait_detection"], dev, s_off, {}, verbose=False)
     out["static_threshold"] = info.get("StaticVarianceThreshold", np.nan)
-    ii = np.where(dense)[0]
+    ii = np.arange(len(start)) if force_heads else np.where(dense)[0]
     for head in ("step_count", "cadence"):
         out[f"pred_{head}"] = np.nan
         if len(ii):
@@ -174,6 +185,8 @@ def main():
     ap.add_argument("--out", type=Path, default=ROOT / "analysis/cache/eldernet_extra")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--only", choices=["MAREA", "Clemson"])
+    ap.add_argument("--clip", type=float, help="clip every axis to +-CLIP g (implies --only MAREA)")
+    ap.add_argument("--force-heads", action="store_true", help="run the step and cadence heads on every window")
     ap.add_argument("--summarise", action="store_true", help="re-summarise the saved windows.csv.gz")
     a = ap.parse_args()
     sys.path.insert(0, a.pipeline)
@@ -187,13 +200,16 @@ def main():
     import torch
     torch.set_num_threads(a.threads)
     models = gp.load_models(a.weights, device="cpu", cadence_max_mu=s_on["cadence_max_mu"], verbose=False)
-    gens = {"MAREA": marea_recordings, "Clemson": clemson_recordings}
+    if a.clip is not None:
+        a.only = "MAREA"
+        print(f"clipping every axis to +-{a.clip:g} g", flush=True)
+    gens = {"MAREA": lambda: marea_recordings(a.clip), "Clemson": clemson_recordings}
     wins, recs = [], []
     for name, gen in gens.items():
         if a.only and a.only != name:
             continue
         for meta, xyz, fs, steps in gen():
-            w = run_recording(gp, models, s_on, s_off, meta, xyz, fs, steps)
+            w = run_recording(gp, models, s_on, s_off, meta, xyz, fs, steps, force_heads=a.force_heads)
             recs.append(dict(**meta, seconds=len(xyz) / fs, ref_steps=len(steps), windows=0 if w is None else len(w),
                              static_threshold=np.nan if w is None else w.static_threshold.iloc[0]))
             if w is not None:
