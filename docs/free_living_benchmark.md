@@ -301,6 +301,28 @@ outside the harness's demonstrated agreement.
 (no_marea) to **+3.6 / +0.5 / +3.4** (with_marea), while walking barely moves. This is why `all3` is the released
 recipe plus running data.
 
+*ElderNet (tier D) fails twice over: a detector that rejects running, behind a ceiling that could not have
+represented it anyway.* MAREA, OxWalk and Clemson are all out of sample for ElderNet -- it is in-sample for the TVS
+lab trials only -- so this is a fair test of it.
+
+* **The gate.** Its gait detector calls essentially no running window walking. From
+  `analysis/cache/eldernet_extra/summary.txt`, the fraction of running windows called walking is 0.000 (indoor),
+  0.008 (outdoor) and 0.000 (treadmill) with the static filter on, and 0.005 / 0.024 / 0.001 with it off --
+  **97.6-100% rejected either way**. As with `stepcount_rf`, running contributes zero.
+* **The ceiling, which the gate hides.** Every ElderNet head is `max_mu * sigmoid(.)`
+  (`gaitquality_pipeline.py:257`), and `max_mu` is a hard multiplier not stored in the checkpoint: step_count
+  **25.0 per 10 s = 150 steps/min**, cadence **150.0**, gait_speed **2.0 m/s**, gait_length 2.0. The architecture
+  cannot emit a running cadence. Forced past the gate, step_count on MAREA running is MAE 5.95 per 10 s against a
+  bias of **-5.93** (MAPE 13.8%) -- the error is almost entirely one-directional, which is the signature of a bound
+  rather than of noise. On walking the same head is accurate: MAPE 3.8% on MAREA, 4.0% on Clemson.
+* **The ceiling cannot simply be raised.** Cadence on MAREA running is biased **-26.6 steps/min** at `max_mu` 150.
+  Lifting it to 160 improves running to -18.1 but pushes Clemson walking from -0.4 to **+6.7**. The bound is doing
+  real work on the walking range it was fitted for.
+
+This is a failure mode of its own, distinct from the silence above and from the tempo lock and saturation below: a
+**representational limit fixed at construction**. A count-based evaluation on walking data could never surface it,
+because on walking the model is accurate and the ceiling never binds.
+
 Two further modes, both documented in `README.md` and `analysis/marea_segmentation.py`, are invisible to a count metric:
 a **walking-tempo lock** (`combined` and the no_marea arm settle near 100-112 spm regardless of a true 150-180) and
 **saturation** (with running in training the probability exceeds 0.5 for most of a running bout, so the hard-switch
@@ -356,6 +378,11 @@ That leaves MAREA. The three HAR sets used for cadence plausibility (PAMAP2, WIS
 `analysis/har_running_eval.py`) have activity labels but no step labels, and agree with the MAREA ranking: at a true
 ~150-180 spm, `oxwalk` reports 5 / 14 / 12 spm, `stepcount_rf` 0 / 59 / 145, `combined` 111 / 92 / 101, `clemson`
 137-141 everywhere, while `stepcount_ssl` (146 / 146 / 150) and `all3` (139-150) track it.
+
+Four failure modes, then, across five methods: **silence** (`stepcount_rf`, `oxwalk` -- the count is zero or near it),
+**a learned tempo prior** (`combined`, no_marea -- output locks near walking cadence), **saturation** (with_marea --
+the count is right and the localisation is gone) and **a representational ceiling** (ElderNet -- it cannot emit a
+running cadence, and a gate stops it trying). Only the first is obvious from a count.
 
 So the claim to make is **not** "wrist step counters fail on running" -- SSL is an existence proof against that. It is
 that **failure on running tracks the training corpus, is total rather than graded in the detector-gated methods, and is
