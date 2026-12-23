@@ -189,6 +189,32 @@ Supporting, and weaker: MicroWB nests inside CWP in this dataset, which anyone r
   there is walking, and its cost falls on the non-walking time that dominates a free-living day. **The peak decoder
   should stay a secondary estimator.**
 
+**What free-living training data actually buys: 7 points in-bout and nothing on the whole recording.** Tier E's
+advantage was previously unattributable, because it differs from the comparators in two things at once. A matched
+contrast settles half of it. `fuller_cv_xyz_place16` and `orient_fl_cv_xyz_place16` are the *same arm*, both scored
+only by the 5-fold model that did not train on the participant being scored, and differ in exactly one thing: tier F
+trains on Clemson + OxWalk + MAREA + TVS **lab**, tier E adds TVS **free living**. (The `fuller_*` rows elsewhere in
+this document are the `full` protocol and are in-sample on TVS lab; these CV rows are not.) Paired participant
+bootstrap, 98 participants scored by both (`analysis/tvs_eval.py`, JHPCE job 38614268):
+
+| | without free-living data | with it | difference [95% CI] |
+|:--|--:|--:|:--|
+| free-living, in-bout MAPE | 37.0 | 29.8 | **+7.2 [+5.7, +8.7]** |
+| free-living, MAPE_all | 24.4 | 21.9 | +2.5 [-2.4, +6.7] |
+| lab, in-bout MAPE | 25.7 | 22.7 | **+3.0 [+1.9, +4.2]** |
+| lab, MAPE_all | 19.8 | 20.1 | -0.4 [-3.6, +2.9] |
+
+Free-living training data is worth a tight, significant **7.2 points on the registered endpoint and nothing
+measurable on the whole recording**. The mechanism is the one the headline rests on: it teaches the model to fire
+more (`MPE_all` moves from -8.6 to +6.5, undercount to overcount), which the in-bout endpoint rewards as recovered
+steps and the whole-recording endpoint charges back as false positives. This is the inversion demonstrated
+*causally* within a single arm, rather than inferred across models that differ in many ways at once.
+
+It also bounds the tier E collapse: the 105.3 `MAPE_all` belongs to the unaugmented `xyz` arm, not to free-living
+training as such. With placement augmentation the same training data costs nothing on the whole recording. The
+defensible statement is not "training on free-living data makes whole-recording error worse" but "it buys in-bout
+accuracy that does not transfer, and in an unaugmented model it is actively dangerous".
+
 **A short bout is measured worse than a long one, and most TVS bouts are short.** The U-Nets are trained on 60 s
 windows, so a short bout gives little context and spends more of its samples on the edges, where the probability
 trace has not ramped up. Measured on MAREA walking, where the truth is known, by cutting the same recordings into
@@ -216,8 +242,8 @@ version of it.
 
 The honest limits belong next to the claim. 100 participants at ~2.5 h each -- not full days; one dataset, one reference
 system, almost all left wrist; 40% of units alignment-flagged (rankings survive sensitivity (i), but it is a lot); and
-the headline comparison is confounded, since tier E differs from stepcount in in-domain training data *and* free-living
-training data at once, so the in-bout win cannot be attributed to either. The whole-recording endpoint carries its own
+the headline comparison against stepcount is confounded, since tier E differs from it in in-domain training data
+*and* free-living training data at once (the matched contrast above separates the second of those, not the first). The whole-recording endpoint carries its own
 opposite bias -- it charges a model for out-of-bout steps that may be walking INDIP missed -- which the coverage check
 bounds at 9.9% of out-of-bout seconds without eliminating.
 
