@@ -463,7 +463,8 @@ it appears to measure as the endpoint result in section 10, in a different guise
 Wrist accelerometry plus per-step ground truth during running barely exists. Two candidate datasets were obtained and
 examined on 2026-12-22, and **neither can support a step-count comparison**:
 
-* **MoveSmart** (Ghaffarzadeh et al., *Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
+* **Ghaffarzadeh et al.** -- a multi-modal dataset for ground reaction force estimation using consumer wearable
+  sensors; called "MoveSmart" in earlier notes here, which is not its name (*Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
   Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch left wrist + waist at ~100 Hz with a force plate
   at 1000 Hz, 10 adults aged 26-41, walking / jogging / running / heel drops / step drops. The running is genuinely
   fast -- timing-gate speeds are 1.32 +- 0.18, **2.47 +- 0.34** and **3.71 +- 0.52 m/s** for walk, jog and run, well
