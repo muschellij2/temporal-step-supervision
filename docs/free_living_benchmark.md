@@ -136,7 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
-| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` -> `strikewatch_stepcount.csv` |
+| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` -> `strikewatch_stepcount.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
@@ -299,7 +299,7 @@ StrikeWatch's 8.9% and 23.9%.
 | `stepcount_ssl`, unclipped | 0.989 | -3.5 | 0 / 29 | 1.000 | -14.15 |
 | `stepcount_ssl`, clipped to +-2 g | 0.944 | -8.4 | 1 / 29 | 1.000 | -14.15 |
 
-Three things follow.
+Four things follow.
 
 1. **The StrikeWatch correlations are largely a clipping artifact.** Clipping alone moves acceptance in both observed
    directions -- RF up, SSL down -- with running intensity held fixed. The r = 0.57 / -0.61 pair should not be read as
@@ -308,12 +308,17 @@ Three things follow.
    impact peaks apparently makes running resemble walking to RF's detector, which is tuned on walking-magnitude
    dynamics: acceptance quadruples and the undercount softens from -89.0 to -56.6. The honest number for a +-6-8 g
    NHANES-class device is the unclipped one, **0.119 acceptance and -89.0**.
-3. **Walking is untouched.** Acceptance and count error are identical to three decimals in both arms, and clipping
-   rails only 0.05-0.38% of walking axis samples. A +-2 g device is adequate for walking and compromised only for
-   running -- useful to know for any such device, not just this dataset.
-
-Still outstanding: a detector's behaviour on railed signal is now characterised, but ElderNet has not been run on
-either StrikeWatch or clipped MAREA, so the ablation covers stepcount only.
+3. **Walking is untouched, but running is not -- including for the recommended model.** Walking acceptance and
+   count error are identical to three decimals in both arms, and clipping rails only 0.05-0.38% of walking axis
+   samples, so a +-2 g device is adequate for walking. Running is a different matter even for `stepcount_ssl`, the
+   model this work recommends: its running error more than doubles (-3.5 -> **-8.4**) and acceptance falls
+   0.989 -> 0.944. The two biases run opposite ways, so StrikeWatch **understates RF's failure and overstates SSL's**
+   -- the true SSL-RF gap on running is wider than StrikeWatch shows. Clipping is not a benign simplification of the
+   signal; it is a net loss that happens to flatter the worse model.
+4. **The confound is specific to stepcount's RF detector.** ElderNet, run through the same ablation
+   (`analysis/cache/eldernet_marea_clip2g/`), barely moves: running acceptance goes from 0.000 / 0.008 / 0.000 to
+   0.002 / 0.030 / 0.000 (indoor / outdoor / treadmill, filter on). Its rejection of running is not a clipping
+   artifact, so StrikeWatch is a fair test of ElderNet in a way it is not of RF.
 
 *Implementation check.* These stepcount numbers reproduce the published MAREA **walking** totals in
 `analysis/cache/koffman_marea_totals.csv` to within 1.8 points on all eight comparisons (e.g. SSL outdoor_walk ours
@@ -326,27 +331,46 @@ outside the harness's demonstrated agreement.
 (no_marea) to **+3.6 / +0.5 / +3.4** (with_marea), while walking barely moves. This is why `all3` is the released
 recipe plus running data.
 
-*ElderNet (tier D) fails twice over: a detector that rejects running, behind a ceiling that could not have
-represented it anyway.* MAREA, OxWalk and Clemson are all out of sample for ElderNet -- it is in-sample for the TVS
-lab trials only -- so this is a fair test of it.
+*ElderNet (tier D) fails twice over: a detector that rejects running, behind an estimator that runs backwards on
+it.* MAREA, OxWalk, Clemson and StrikeWatch are all out of sample for ElderNet -- it is in-sample for the TVS lab
+trials only -- so this is a fair test of it. Measured by `analysis/eldernet_strikewatch.py` and
+`analysis/eldernet_detection_extra.py --force-heads [--clip 2.0]` (`analysis/eldernet_running.sh`, JHPCE job
+38599129); the unclipped MAREA arm reproduces `analysis/cache/eldernet_extra/` exactly.
 
-* **The gate.** Its gait detector calls essentially no running window walking. From
-  `analysis/cache/eldernet_extra/summary.txt`, the fraction of running windows called walking is 0.000 (indoor),
-  0.008 (outdoor) and 0.000 (treadmill) with the static filter on, and 0.005 / 0.024 / 0.001 with it off --
-  **97.6-100% rejected either way**. As with `stepcount_rf`, running contributes zero.
-* **The ceiling, which the gate hides.** Every ElderNet head is `max_mu * sigmoid(.)`
-  (`gaitquality_pipeline.py:257`), and `max_mu` is a hard multiplier not stored in the checkpoint: step_count
-  **25.0 per 10 s = 150 steps/min**, cadence **150.0**, gait_speed **2.0 m/s**, gait_length 2.0. The architecture
-  cannot emit a running cadence. Forced past the gate, step_count on MAREA running is MAE 5.95 per 10 s against a
-  bias of **-5.93** (MAPE 13.8%) -- the error is almost entirely one-directional, which is the signature of a bound
-  rather than of noise. On walking the same head is accurate: MAPE 3.8% on MAREA, 4.0% on Clemson.
-* **The ceiling cannot simply be raised.** Cadence on MAREA running is biased **-26.6 steps/min** at `max_mu` 150.
-  Lifting it to 160 improves running to -18.1 but pushes Clemson walking from -0.4 to **+6.7**. The bound is doing
-  real work on the walking range it was fitted for.
+* **The gate, on both datasets.** On MAREA the fraction of running windows called walking is 0.000 (indoor), 0.008
+  (outdoor) and 0.000 (treadmill) with the static filter on, and 0.005 / 0.024 / 0.001 with it off -- **97.6-100%
+  rejected either way**. On StrikeWatch, where every sample is running, **0.101** of windows are called walking with
+  the filter on and 0.188 with it off; **21 of 24 recordings fall below 0.5**. As with `stepcount_rf`, running
+  contributes almost nothing.
+* **What that costs end to end.** Run as a free-living pipeline would run it (`gaitquality.run()`, dlgi settings),
+  StrikeWatch's 25.3 minutes of continuous running yield **4 bouts of >= 10 s, 2.0 minutes called walking, and 203
+  steps**. At the ~146 steps/min that `stepcount_ssl` measures there, the truth is about 3,700 -- a **95%
+  undercount**, arrived at without a single error message.
+* **Forced past the gate, the estimator inverts.** The heads are accurate on walking (step_count MAPE **3.8%** on
+  MAREA, 4.0% on Clemson) and accurate on *slow* running, then collapse. Across 29 subject x activity running units,
+  the correlation between true and reported cadence is **r = -0.81**: at 138 steps/min true the head reports 136, at
+  162 it reports ~125, and at 180 it reports **57**. The sign holds within each running condition separately
+  (indoor -0.79, treadmill -0.68, outdoor -0.56) while every walking condition is positive (+0.15 to +0.75). This is
+  not an undercount that grows with speed; above roughly 140 steps/min the output moves *opposite* to the truth.
+* **The architectural ceiling is real but is not what binds.** Every head is `max_mu * sigmoid(.)`
+  (`gaitquality_pipeline.py:257`), with `max_mu` a hard multiplier not stored in the checkpoint: step_count
+  **25.0 per 10 s = 150 steps/min**, cadence 150.0, gait_speed 2.0 m/s, gait_length 2.0. But over 19,234 MAREA
+  windows the step head never exceeds **139.6** steps/min and the cadence head never exceeds 140.0 -- **no window
+  comes within 10 steps/min of the ceiling**, on running or walking, clipped or not. The binding constraint is the
+  learned function, not `max_mu`. (This corrects an earlier reading of these same numbers: MAE 5.95 per 10 s against
+  bias -5.93 shows only that the error is one-directional, not that predictions are pinned at a bound.)
+* **Raising `max_mu` is a gain knob, not a release.** Because nothing sits near the ceiling, moving it from 150 to
+  160 simply multiplies every output by 1.067: MAREA running cadence bias improves from -26.6 to -18.1 steps/min and
+  Clemson walking degrades from -0.4 to **+6.7**. It buys running accuracy out of the walking range the model was
+  fitted for.
+* **Clipping does not explain any of it.** Under the +-2 g ablation, running acceptance stays near zero
+  (0.002 / 0.030 / 0.000) and the step head gets *worse*, not better: MAE 5.95 -> 8.65 per 10 s, MAPE 13.8% ->
+  21.4%, while walking is unchanged (MAPE 3.8%, cadence identical to two decimals).
 
-This is a failure mode of its own, distinct from the silence above and from the tempo lock and saturation below: a
-**representational limit fixed at construction**. A count-based evaluation on walking data could never surface it,
-because on walking the model is accurate and the ceiling never binds.
+This is a failure mode of its own, distinct from the silence above and from the tempo lock and saturation below: an
+**out-of-distribution inversion**, in which the estimator is confidently wrong in the wrong direction. A count-based
+evaluation on walking data could never surface it, because on walking the model is accurate and the inversion never
+engages.
 
 Two further modes, both documented in `README.md` and `analysis/marea_segmentation.py`, are invisible to a count metric:
 a **walking-tempo lock** (`combined` and the no_marea arm settle near 100-112 spm regardless of a true 150-180) and
@@ -406,8 +430,9 @@ That leaves MAREA. The three HAR sets used for cadence plausibility (PAMAP2, WIS
 
 Four failure modes, then, across five methods: **silence** (`stepcount_rf`, `oxwalk` -- the count is zero or near it),
 **a learned tempo prior** (`combined`, no_marea -- output locks near walking cadence), **saturation** (with_marea --
-the count is right and the localisation is gone) and **a representational ceiling** (ElderNet -- it cannot emit a
-running cadence, and a gate stops it trying). Only the first is obvious from a count.
+the count is right and the localisation is gone) and **out-of-distribution inversion** (ElderNet -- above ~140
+steps/min the reported cadence falls as the true one rises, r = -0.81, and a gate stops it trying in the first
+place). Only the first is obvious from a count.
 
 So the claim to make is **not** "wrist step counters fail on running" -- SSL is an existence proof against that. It is
 that **failure on running tracks the training corpus, is total rather than graded in the detector-gated methods, and is
