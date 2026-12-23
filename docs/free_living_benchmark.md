@@ -136,7 +136,7 @@ the bout; bout duration. Reported for the primary metric and for cadence error.
 | tier E models | `scripts/orient_cv.py --cohorts clemson oxwalk marea tvs tvs_fl --tag orient_fl` (`scripts/slurm/orient_fl.sbatch`) |
 | pooled tables | `python analysis/tvs_eval.py --summarise` -> `analysis/cache/tvs_eval/summary_*.csv`, `summary.txt` |
 | headline figure (both endpoints, bootstrap error bars) | `python analysis/tvs_figure.py` -> `tvs_endpoints.png` / `.pdf` |
-| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` (stepcount env, then `--unet`) -> `strikewatch_stepcount.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
+| running check, NOT TVS (section 11) | `analysis/marea_stepcount.py` (stepcount env, then `--summarize`) -> `marea_running*.csv`; `analysis/strikewatch_stepcount.py` (stepcount env, then `--unet`) -> `strikewatch_stepcount.csv`; `analysis/clip_length_bias.py` -> `clip_length_bias.csv`; `analysis/eldernet_running.sh` (JHPCE) -> `eldernet_strikewatch/`, `eldernet_marea_force/`, `eldernet_marea_clip2g/` |
 | paper tables | `_targets.R` (`R/validation.R`) |
 
 Tables in the paper: methods x primary metric (free living); cohort x method; bout duration x cadence error; lab INDIP vs
@@ -188,6 +188,25 @@ Supporting, and weaker: MicroWB nests inside CWP in this dataset, which anyone r
   decoder wins on both endpoints (`all3` 42.1 -> 32.1 whole-recording). So the decoder's advantage is real wherever
   there is walking, and its cost falls on the non-walking time that dominates a free-living day. **The peak decoder
   should stay a secondary estimator.**
+
+**A short bout is measured worse than a long one, and most TVS bouts are short.** The U-Nets are trained on 60 s
+windows, so a short bout gives little context and spends more of its samples on the edges, where the probability
+trace has not ramped up. Measured on MAREA walking, where the truth is known, by cutting the same recordings into
+clips (`analysis/clip_length_bias.py`, 4 walking conditions, 19 subjects), the penalty relative to scoring the
+recording whole is:
+
+| clip length | `all3` | `clemson` | `combined` | `oxwalk` |
+|:--|--:|--:|--:|--:|
+| 5 s | -8.7 | -14.4 | -12.6 | -6.0 |
+| **11 s** (the median free-living CWP bout) | **-3.9** | **-5.6** | **-4.7** | **-2.4** |
+| 30 s | -1.4 | -0.9 | +0.4 | -1.2 |
+| 60 s | -0.1 | +1.6 | +0.8 | -0.7 |
+
+So a few points of every U-Net's in-bout MAPE on TVS are bout length rather than method, and the effect is largest
+for the models that are worst anyway. It does not reorder anything -- the spread between models is 10-20 points and
+this is 2-6 -- but it is a floor that any bout-restricted free-living evaluation of a windowed model inherits, and it
+is invisible unless you vary the bout length deliberately. stepcount and ElderNet are not affected in the same way
+because both score fixed 10 s windows regardless of bout length; they simply cannot score a bout shorter than one.
 
 The whole-recording endpoint is also **markedly noisier**: stepcount_ssl vs all3 is -13.7 [-17.2, -10.0] in-bout but
 -18.2 [-35.1, -5.6] on the whole recording, and stepcount_rf, significant in-bout, is not on the whole recording
@@ -428,10 +447,11 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
      shorter than stepcount's and ElderNet's 10 s window, so neither can score a trial as recorded. Stitching trials
      would manufacture the continuity the protocol deliberately lacks.
   2. The U-Nets are fully convolutional and *do* run on a 5 s clip, but at that length they are no longer measuring
-     what they measure on a recording. On MAREA walking, where the truth is known, clipping to 5 s costs `all3`
-     **13 points** of undercount and `clemson` **14** relative to the whole recording (0.0 -> -13.0 and -8.1 -> -22.4;
-     `analysis/clip_length_bias.py`). A 5 s trial also contains the approach and the deceleration, not only steady
-     locomotion, which deflates any count-over-duration estimate further.
+     what they measure on a recording. On MAREA walking, where the truth is known, cutting the same recordings into
+     5 s clips costs **6.0 to 14.4 points** of undercount relative to scoring them whole (`analysis/clip_length_bias.py`,
+     all four walking conditions, 19 subjects): `clemson` -8.2 -> -22.6, `combined` -6.3 -> -18.9, `all3` -0.5 -> -9.2,
+     `oxwalk` +3.9 -> -2.1. A 5 s trial also contains the approach and the deceleration, not only steady locomotion,
+     which deflates any count-over-duration estimate further.
   3. The force-plate reference is better than first reported here but still does not validate. **Correction:** the
      earlier claim of "a single AMTI OR6-7 plate, one deliberate footfall per trial" is **wrong**. There are
      **three** AMTI BP600900-6-2000 plates on a Gen 5 amplifier (serials 4853.1 / 4854.1 / 4855.1, one per `_f_7` /
