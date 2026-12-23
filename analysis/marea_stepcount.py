@@ -49,11 +49,11 @@ def to_frame(df, fs_out=None):
     return pd.DataFrame(xyz, columns=["x", "y", "z"], index=pd.DatetimeIndex(idx, name="time"))
 
 
-def score(types, device="cpu", force=False):
+def score(types, device="cpu", force=False, clip=None, tag=""):
     import stepcount
     from stepcount.stepcount import load_model
 
-    out_f = CACHE / "marea_stepcount_windows.csv"
+    out_f = CACHE / f"marea_stepcount_windows{tag}.csv"
     man = pd.read_csv(DATA / "manifest.csv")
     done = pd.read_csv(out_f) if out_f.exists() and not force else pd.DataFrame(columns=["method", "file"])
     done = done[done.file.isin(man.file)]
@@ -71,6 +71,10 @@ def score(types, device="cpu", force=False):
             model.wd.device = device
         for i, r in enumerate(todo.itertuples()):
             df = pd.read_csv(DATA / r.file)
+            if clip is not None:
+                # MAREA is natively +-8 g with nothing at that rail, so this is a clean ablation: clipping at
+                # +-2 g reproduces a StrikeWatch-class device and nothing else changes.
+                df[["x", "y", "z"]] = df[["x", "y", "z"]].clip(-clip, clip)
             fs = 30 if mt == "ssl" else int(r.fs)
             model.sample_rate = fs
             model.window_len = int(np.ceil(fs * model.window_sec))
@@ -183,8 +187,11 @@ def main():
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--summarize", action="store_true")
+    ap.add_argument("--clip", type=float, default=None,
+                    help="clip each axis at +-CLIP g before scoring (2.0 reproduces a StrikeWatch-class device)")
+    ap.add_argument("--tag", default="", help="suffix for the output file, e.g. _clip2g")
     a = ap.parse_args()
-    summarise() if a.summarize else score(a.types, a.device, a.force)
+    summarise() if a.summarize else score(a.types, a.device, a.force, a.clip, a.tag)
 
 
 if __name__ == "__main__":

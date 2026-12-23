@@ -283,12 +283,37 @@ different participants, outdoor rather than treadmill or corridor (`analysis/str
 Per participant RF is near-binary -- six sit at 0.00-0.03 and four at 0.88-1.00 -- so it is not grading running as
 marginal, it is switching off for some runners entirely. SSL reports 147 spm where it accepts, a running cadence.
 
-Two limits on this check, both real. The clipping (point 3 below) is **confounded with acceptance**: RF accepts the
-*more* clipped recordings (r = 0.57; mean clipping 0.29 where it accepts vs 0.20 where it rejects) and SSL the less
-clipped (r = -0.61). Clipping presumably tracks running intensity, so the two cannot be separated at n = 12. And a
-detector's behaviour on railed signal need not match its behaviour on the +-6-8 g devices used in NHANES. This
-corroborates the direction of the MAREA result on independent data; it does not isolate the mechanism, and MAREA
-remains the only place the mechanism was measured against ground truth.
+On StrikeWatch the clipping is **confounded with acceptance**: RF accepts the *more* clipped recordings (r = 0.57;
+mean clipping 0.29 where it accepts vs 0.20 where it rejects) and SSL the less clipped (r = -0.61). That confound has
+since been resolved directly, and the answer matters.
+
+*The clipping ablation.* MAREA is natively +-8.16 g with **nothing at that rail**, so it can be clipped to +-2 g to
+manufacture a StrikeWatch-class device while changing nothing else (`analysis/marea_stepcount.py --clip 2.0`). The
+match is close: clipping MAREA running rails 10.7-11.1% of axis samples and 25.2-27.2% of time points, against
+StrikeWatch's 8.9% and 23.9%.
+
+| | running acceptance | running MPE | zero-step recordings | walking acceptance | walking MPE |
+|:--|--:|--:|--:|--:|--:|
+| `stepcount_rf`, unclipped | 0.119 | -89.0 | 19 / 29 | 0.999 | -15.79 |
+| `stepcount_rf`, clipped to +-2 g | **0.472** | -56.6 | **8 / 29** | 0.999 | -15.80 |
+| `stepcount_ssl`, unclipped | 0.989 | -3.5 | 0 / 29 | 1.000 | -14.15 |
+| `stepcount_ssl`, clipped to +-2 g | 0.944 | -8.4 | 1 / 29 | 1.000 | -14.15 |
+
+Three things follow.
+
+1. **The StrikeWatch correlations are largely a clipping artifact.** Clipping alone moves acceptance in both observed
+   directions -- RF up, SSL down -- with running intensity held fixed. The r = 0.57 / -0.61 pair should not be read as
+   evidence about intensity.
+2. **Clipping makes the failure look *milder* than it is**, so StrikeWatch understates it. Flattening the high-g
+   impact peaks apparently makes running resemble walking to RF's detector, which is tuned on walking-magnitude
+   dynamics: acceptance quadruples and the undercount softens from -89.0 to -56.6. The honest number for a +-6-8 g
+   NHANES-class device is the unclipped one, **0.119 acceptance and -89.0**.
+3. **Walking is untouched.** Acceptance and count error are identical to three decimals in both arms, and clipping
+   rails only 0.05-0.38% of walking axis samples. A +-2 g device is adequate for walking and compromised only for
+   running -- useful to know for any such device, not just this dataset.
+
+Still outstanding: a detector's behaviour on railed signal is now characterised, but ElderNet has not been run on
+either StrikeWatch or clipped MAREA, so the ablation covers stepcount only.
 
 *Implementation check.* These stepcount numbers reproduce the published MAREA **walking** totals in
 `analysis/cache/koffman_marea_totals.csv` to within 1.8 points on all eight comparisons (e.g. SSL outdoor_walk ours
