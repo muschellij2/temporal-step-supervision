@@ -225,9 +225,9 @@ recording whole is:
 | clip length | `all3` | `clemson` | `combined` | `oxwalk` |
 |:--|--:|--:|--:|--:|
 | 5 s | -8.7 | -14.4 | -12.6 | -6.0 |
-| **11 s** (the median free-living CWP bout) | **-3.9** | **-5.6** | **-4.7** | **-2.4** |
-| 30 s | -1.4 | -0.9 | +0.4 | -1.2 |
-| 60 s | -0.1 | +1.6 | +0.8 | -0.7 |
+| **11 s** (the median free-living CWP bout) | **-4.0** | **-5.6** | **-4.7** | **-2.4** |
+| 30 s | -1.4 | -0.9 | +0.3 | -1.3 |
+| 60 s | -0.1 | +1.6 | +0.7 | -0.7 |
 
 So a few points of every U-Net's in-bout MAPE on TVS are bout length rather than method, and the effect is largest
 for the models that are worst anyway. It does not reorder anything -- the spread between models is 10-20 points and

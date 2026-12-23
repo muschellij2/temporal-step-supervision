@@ -70,8 +70,11 @@ tab_seg <- function(s) {
     mutate(cell = factor(cell, unname(SEG_CELLS))) %>% arrange(cell, arm, desc(run)) %>% mutate(cell = as.character(cell))
 }
 tab_seg_zero_shot <- function(s) {
-  if (is.null(s)) return(tibble(arm = MODELS3, run = TRUE, mass_pe = NA_real_, switch_pe = NA_real_, peaks_pe = NA_real_, plv = NA_real_))
-  s %>% filter(str_detect(source, "^marea_probs")) %>% select(arm, run, mass_pe, switch_pe, peaks_pe, frac_hi, plv, plv_rand, bin_mae)
+  if (is.null(s)) return(tibble(weights = "our refit", arm = MODELS3, run = TRUE, mass_pe = NA_real_, switch_pe = NA_real_, peaks_pe = NA_real_, plv = NA_real_))
+  s %>% filter(str_detect(source, "^marea_probs")) %>%
+    mutate(weights = if_else(source == "marea_probs_released", "released", "our refit")) %>%
+    select(weights, arm, run, mass_pe, switch_pe, peaks_pe, frac_hi, plv, plv_rand, bin_mae) %>%
+    arrange(weights, arm, desc(run))
 }
 
 # ---------------------------------------------------------------------------------------------- TVS free living (tvs_eval)
@@ -149,5 +152,152 @@ make_vals2 <- function(rel_held, rel_marea, rel_tvs, seg, seg0, fl_t, fl_lab, or
   v$fl_n <- suppressWarnings(max(fl_t$n, na.rm = TRUE)); if (!is.finite(v$fl_n)) v$fl_n <- NA
   for (a in c("xyz", "xyz_place16", "xyz_vm_mirror")) for (p in c("cv", "loco_clin")) for (s in c("TVS lab", "TVS free living"))
     v[[paste0("ofl_", p, "_", a, "_", if (s == "TVS lab") "lab" else "fl")]] <- pick(orient_fl_t, protocol == p, arm == a, subset == s, col = "MAPE")
+  v
+}
+
+# ---------------------------------------------------------------------------------------------- the two endpoints
+# Tiers, as defined in docs/free_living_benchmark.md section 9.  The distinction that matters for reading any
+# table below is what the model saw of TVS: nothing (A/B/C), TVS free living fine-tuning by its authors (D),
+# TVS lab + TVS free living (E, held out), or TVS lab only (F, held out).
+FL_TIERS <- tibble::tribble(
+  ~model,                       ~tier, ~saw,
+  "clemson",                    "A",   "nothing",
+  "oxwalk",                     "A",   "nothing",
+  "combined",                   "A",   "nothing",
+  "all3",                       "A",   "nothing",
+  "orient_xyz",                 "A",   "nothing",
+  "orient_xyz_vm_mirror",       "A",   "nothing",
+  "orient_xyz_place8",          "A",   "nothing",
+  "orient_xyz_place16",         "A",   "nothing",
+  "released_clemson",           "B",   "nothing",
+  "released_oxwalk",            "B",   "nothing",
+  "stepcount_ssl",              "C",   "nothing",
+  "stepcount_rf",               "C",   "nothing",
+  "eldernet",                   "D",   "TVS free living (in sample)",
+  "orient_fl_cv_xyz_place16",   "E",   "TVS lab + free living (held out)",
+  "orient_fl_cv_xyz_vm_mirror", "E",   "TVS lab + free living (held out)",
+  "fuller_cv_xyz_place16",      "F",   "TVS lab (held out)",
+  "fuller_cv_xyz_place8",       "F",   "TVS lab (held out)",
+  "fuller_xyz_place16",         "F",   "TVS lab (same people)",
+  "fuller_xyz_place8",          "F",   "TVS lab (same people)")
+
+FL_LAB <- c(stepcount_ssl = "stepcount SSL", stepcount_rf = "stepcount RF", eldernet = "ElderNet (gaitquality)",
+            released_clemson = "released wts, Clemson folds", released_oxwalk = "released wts, OxWalk folds",
+            clemson = "clemson", oxwalk = "oxwalk", combined = "combined", all3 = "all3 (+ MAREA)",
+            orient_xyz = "xyz", orient_xyz_vm_mirror = "xyz + VM + rot/mirror", orient_xyz_place8 = "xyz + place-8",
+            orient_xyz_place16 = "xyz + place-16",
+            orient_fl_cv_xyz_place16 = "TVS free living, place-16", orient_fl_cv_xyz_vm_mirror = "TVS free living, VM + rot/mirror",
+            fuller_cv_xyz_place16 = "TVS lab only, place-16", fuller_cv_xyz_place8 = "TVS lab only, place-8",
+            fuller_xyz_place16 = "TVS lab, same people, place-16", fuller_xyz_place8 = "TVS lab, same people, place-8")
+flab <- function(x) { y <- lab(x); unname(ifelse(x %in% names(FL_LAB), FL_LAB[x], y)) }
+
+# Both endpoints side by side.  `mass_in` counts only the steps a method reports inside an INDIP continuous
+# walking period and is the pre-specified primary; `mass_all` counts every step it reports over the whole
+# recording against the same reference total.  The second is the quantity a wrist step count actually delivers.
+tab_fl_endpoints <- function(fl, session_ = "free_living", system_ = "INDIP", models = FL_TIERS$model) {
+  sk <- FL_TIERS %>% filter(model %in% models) %>%
+    mutate(n = NA_integer_, MAPE = NA_real_, MAPE_lo = NA_real_, MAPE_hi = NA_real_, MPE = NA_real_,
+           MAPE_all = NA_real_, MAPE_all_lo = NA_real_, MAPE_all_hi = NA_real_, MPE_all = NA_real_, out_steps_per_h = NA_real_)
+  if (is.null(fl$part)) return(sk)
+  p <- fl$part %>% filter(session == session_, system == system_, model %in% models)
+  if (!nrow(p)) return(sk)
+  one <- function(col) p %>% mutate(true = ref_steps, mass = .data[[col]], subject = id) %>% add_pe() %>% summ_metric("model")
+  a <- one("mass_in") %>% select(model, n, MAPE, MAPE_lo, MAPE_hi, MPE)
+  b <- one("mass_all") %>% select(model, MAPE_all = MAPE, MAPE_all_lo = MAPE_lo, MAPE_all_hi = MAPE_hi, MPE_all = MPE)
+  o <- p %>% group_by(model) %>% summarise(out_steps_per_h = median(out_steps_per_h), .groups = "drop")
+  sk %>% select(model, tier, saw) %>% left_join(a, by = "model") %>% left_join(b, by = "model") %>%
+    left_join(o, by = "model") %>% arrange(tier, MAPE_all)
+}
+
+# The matched held-out contrast: the same recipe, the same CV folds, the same participants, with and without
+# TVS free living in training.  Paired over participants scored by both arms; CI from a paired participant
+# bootstrap, so it is a within-participant difference and not two independent means differenced.
+MATCH_PAIRS <- list(place16 = c(with = "orient_fl_cv_xyz_place16", without = "fuller_cv_xyz_place16"))
+tab_fl_matched <- function(fl, pairs = MATCH_PAIRS, n_boot = 2000) {
+  cells <- expand_grid(pair = names(pairs), session = c("free_living", "lab"),
+                       endpoint = c("in bouts", "whole recording"))
+  sk <- cells %>% mutate(n = NA_integer_, without = NA_real_, with = NA_real_, diff = NA_real_,
+                         diff_lo = NA_real_, diff_hi = NA_real_)
+  if (is.null(fl$part)) return(sk)
+  got <- pmap_dfr(cells, function(pair, session, endpoint) {
+    col <- if (endpoint == "in bouts") "ape_mass_in" else "ape_mass_all"
+    d <- fl$part %>% filter(.data$session == !!session, system == "INDIP", model %in% pairs[[pair]]) %>%
+      mutate(arm = if_else(model == pairs[[pair]][["with"]], "with", "without")) %>%
+      select(id, arm, val = all_of(col)) %>% pivot_wider(names_from = arm, values_from = val) %>%
+      filter(!is.na(with), !is.na(without))
+    if (!nrow(d)) return(tibble(pair = pair, session = session, endpoint = endpoint, n = NA_integer_,
+                                without = NA_real_, with = NA_real_, diff = NA_real_, diff_lo = NA_real_, diff_hi = NA_real_))
+    set.seed(1)
+    bs <- replicate(n_boot, { i <- sample(nrow(d), nrow(d), TRUE); mean(d$without[i] - d$with[i]) })
+    tibble(pair = pair, session = session, endpoint = endpoint, n = nrow(d), without = mean(d$without),
+           with = mean(d$with), diff = mean(d$without - d$with),
+           diff_lo = unname(quantile(bs, .025)), diff_hi = unname(quantile(bs, .975)))
+  })
+  got
+}
+
+# ---------------------------------------------------------------------------------------------- running, every method
+# One row per method: the median percentage error per MAREA recording, for walking and for running, so the
+# walking column says the method works at all and the running column says what it does when the cadence rises.
+load_clip <- function(stamp) if (length(stamp$files)) read_csv(stamp$files[1], show_col_types = FALSE) else NULL
+tab_clip_bias <- function(d, clips = c(5, 11, 30, 60)) {
+  # Same aggregation as analysis/clip_length_bias.py: median window error within a subject, then median over
+  # subjects, and the penalty is that median minus the same quantity for the uncut recording.
+  if (is.null(d)) return(tibble(method = MODELS3, clip_5 = NA_real_, clip_11 = NA_real_, clip_30 = NA_real_, clip_60 = NA_real_))
+  per <- d %>% group_by(method, clip_s, subject) %>% summarise(pe = median(pe), .groups = "drop") %>%
+    group_by(method, clip_s) %>% summarise(pe = median(pe), .groups = "drop")
+  whole <- per %>% filter(clip_s > 900) %>% select(method, pe_whole = pe)
+  per %>% filter(clip_s %in% clips) %>% left_join(whole, by = "method") %>%
+    mutate(penalty = pe - pe_whole) %>% select(method, clip_s, penalty) %>%
+    pivot_wider(names_from = clip_s, values_from = penalty, names_prefix = "clip_")
+}
+
+# ---------------------------------------------------------------------------------------------- running, every method
+RUN_LAB <- c(stepcount_ssl = "stepcount SSL", stepcount_rf = "stepcount RF", with_marea = "U-Net, running in training",
+             eldernet = "ElderNet (walk filter off, heads forced)", clemson = "U-Net clemson", combined = "U-Net combined",
+             oxwalk = "U-Net oxwalk", all3 = "U-Net all3")
+RUN_ORDER <- c("stepcount_ssl", "with_marea", "eldernet", "clemson", "combined", "stepcount_rf", "oxwalk")
+load_run_cad <- function(stamp) if (length(stamp$files)) read_csv(stamp$files[1], show_col_types = FALSE) else NULL
+
+# Cadence rather than counts, because cadence is comparable across recordings of different length and is the
+# quantity the failure is about: what each method reports as the true tempo rises past walking.
+tab_running_methods <- function(d) {
+  if (is.null(d)) return(tibble(method = RUN_ORDER, n_walk = NA_integer_, walk_pe = NA_real_,
+                                n_run = NA_integer_, run_pe = NA_real_, run_cad = NA_real_, run_true = NA_real_))
+  d %>% filter(method %in% RUN_ORDER) %>% mutate(pe = 100 * (pred / true - 1)) %>%
+    group_by(method) %>%
+    summarise(n_walk = sum(!run), walk_pe = median(pe[!run]),
+              n_run = sum(run), run_pe = median(pe[run]),
+              run_cad = median(pred[run]), run_true = median(true[run]), .groups = "drop") %>%
+    mutate(method = factor(method, RUN_ORDER)) %>% arrange(method) %>% mutate(method = as.character(method))
+}
+
+# ---------------------------------------------------------------------------------------------- inline values, benchmark
+make_vals3 <- function(endp, endp_lab, match, clipt, runm) {
+  v <- list()
+  key <- c("all3", "orient_xyz_place16", "released_clemson", "released_oxwalk", "stepcount_ssl", "stepcount_rf",
+           "eldernet", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror", "fuller_cv_xyz_place16", "fuller_cv_xyz_place8")
+  for (m in key) {
+    v[[paste0("e_in_", m)]]   <- pick(endp, model == m, col = "MAPE")
+    v[[paste0("e_all_", m)]]  <- pick(endp, model == m, col = "MAPE_all")
+    v[[paste0("e_mpe_in_", m)]]  <- pick(endp, model == m, col = "MPE")
+    v[[paste0("e_mpe_all_", m)]] <- pick(endp, model == m, col = "MPE_all")
+    v[[paste0("e_out_", m)]]  <- pick(endp, model == m, col = "out_steps_per_h")
+    v[[paste0("l_in_", m)]]   <- pick(endp_lab, model == m, col = "MAPE")
+    v[[paste0("l_all_", m)]]  <- pick(endp_lab, model == m, col = "MAPE_all")
+  }
+  v[["e_n"]] <- pick(endp, model == "all3", col = "n")
+  for (s in c("free_living", "lab")) for (e in c("in bouts", "whole recording")) {
+    tag <- paste0("m_", if (s == "free_living") "fl" else "lab", "_", if (e == "in bouts") "in" else "all")
+    for (k in c("n", "without", "with", "diff", "diff_lo", "diff_hi"))
+      v[[paste0(tag, "_", k)]] <- pick(match, session == s, endpoint == e, col = k)
+  }
+  for (m in MODELS3) for (k in c("clip_5", "clip_11")) v[[paste0("cl_", m, "_", sub("clip_", "", k))]] <- pick(clipt, method == m, col = k)
+  for (k in c("clip_5", "clip_11")) v[[paste0("cl_all3_", sub("clip_", "", k))]] <- pick(clipt, method == "all3", col = k)
+  for (m in RUN_ORDER) {
+    v[[paste0("r_run_", m)]]  <- pick(runm, method == m, col = "run_pe")
+    v[[paste0("r_walk_", m)]] <- pick(runm, method == m, col = "walk_pe")
+    v[[paste0("r_cad_", m)]]  <- pick(runm, method == m, col = "run_cad")
+  }
   v
 }

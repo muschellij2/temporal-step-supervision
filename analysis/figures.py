@@ -3,8 +3,8 @@
   python analysis/figures.py            # -> analysis/fig_endpoints.{png,pdf}, analysis/fig_running.{png,pdf}
 
 fig_endpoints  Reported steps against INDIP reference steps, one point per participant, one panel per endpoint.
-               The same three methods sit on opposite sides of the identity line in the two panels, which is the
-               benchmark's headline stated as a picture rather than as a table of MAPEs. Third panel: the matched
+               Two of the three cross the identity line between the panels: an undercount inside the bouts becomes
+               an overcount over the recording, which is the benchmark's headline stated as a picture. Third panel: the matched
                held-out contrast (tier F vs tier E, same arm, differing only in whether TVS free living was in
                training), one segment per participant, which shows the same inversion causally within one arm.
 fig_running    Reported cadence against true cadence on MAREA, one point per recording, small multiples by method.
@@ -59,7 +59,7 @@ def fig_endpoints():
     p = p[p.session == "free_living"]
     series = [("stepcount_ssl", "stepcount SSL", BLUE),
               ("all3", "all3", AQUA),
-              ("orient_fl_cv_xyz", "tier E (orient_fl_cv_xyz)", ORANGE)]
+              ("orient_fl_cv_xyz_place16", "+ TVS free living (held out)", ORANGE)]
     fig, axes = plt.subplots(1, 3, figsize=(10.2, 3.5))
 
     for ax, col, title, sub in (
@@ -160,6 +160,8 @@ def running_rows():
 
 def fig_running():
     d = running_rows()
+    d["run"] = d.activity.isin(RUN)
+    d.to_csv(CACHE / "running_cadence.csv", index=False)   # the paper summarises this per method
     order = [("stepcount_ssl", "stepcount SSL"), ("with_marea", "U-Net + running data"),
              ("clemson", "clemson"), ("combined", "combined"),
              ("eldernet", "ElderNet (heads forced)"), ("stepcount_rf", "stepcount RF"),

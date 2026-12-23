@@ -94,6 +94,15 @@ list(
   tar_target(stamp_orient_fl, glob_stamp(file.path(CACHE, "orient_fl"), "\\.csv$"), cue = tar_cue("always")),
   tar_target(orient_fl,      load_orient_fl(stamp_orient_fl)),
   tar_target(tab_orient_fl_main, tab_orient_fl(orient_fl)),
+  tar_target(tab_fl_endp,    tab_fl_endpoints(fl)),
+  tar_target(tab_fl_endp_lab, tab_fl_endpoints(fl, session_ = "lab")),
+  tar_target(tab_fl_match,   tab_fl_matched(fl)),
+  tar_target(stamp_clip,     input_stamp(file.path(CACHE, "clip_length_bias.csv")), cue = tar_cue("always")),
+  tar_target(clip,           load_clip(stamp_clip)),
+  tar_target(tab_clip,       tab_clip_bias(clip)),
+  tar_target(stamp_runcad,   input_stamp(file.path(CACHE, "running_cadence.csv")), cue = tar_cue("always")),
+  tar_target(run_cad,        load_run_cad(stamp_runcad)),
+  tar_target(tab_run_meth,   tab_running_methods(run_cad)),
   tar_target(vals2, make_vals2(tab_rel_held, tab_rel_marea, tab_rel_tvs, tab_seg_main, tab_seg_zs, tab_fl_main, tab_lab_ref, tab_orient_fl_main)),
 
   # ---- bookkeeping + scalars for inline prose
@@ -103,6 +112,8 @@ list(
                                          glob_stamp(CACHE, "^orient_tvs_rotations_.*\\.csv$"), stamp_cohort, stamp_fuller)),
   tar_target(vals, make_vals(marea, tab_marea_main, tab_run_share, tab_cv_main, tab_tvs_description,
                              tab_tvs_models, tab_tvs_wrist, tab_orient_cv, tab_orient_loco)),
+
+  tar_target(vals3, make_vals3(tab_fl_endp, tab_fl_endp_lab, tab_fl_match, tab_clip, tab_run_meth)),
 
   # ---- the paper (PDF via Typst; tar_quarto tracks the tar_read() calls inside the .qmd)
   tar_quarto(paper, "paper.qmd", quiet = FALSE)
