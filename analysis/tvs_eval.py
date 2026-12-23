@@ -84,9 +84,10 @@ class Model:
             self.net = make_counter(key, device=device)
             self.fs, self.lw, self.orient = self.net.fs, self.net.spec["label_width"], False
         else:
-            # tier E (orient_fl) passes the run directory itself: which one depends on the participant being scored,
-            # because each model may only see the fold / clinical cohort that was held out of its training.
-            run = Path(key) if kind == "orient_fl" else \
+            # a held-out arm (tier E, and the matched tier F CV arm) passes the run directory itself: which one
+            # depends on the participant being scored, because each model may only see the fold / clinical cohort
+            # that was held out of its training.
+            run = Path(key) if kind == "heldout" else \
                 ROOT / "runs" / ("orient" if kind == "orient" else "orient_fuller") / "full" / key / "full"
             self.net, self.fs, self.lw, self.orient = OrientPredictor(run, device=device), 15, LABEL_WIDTH, True
 
@@ -100,36 +101,51 @@ class Model:
 
 ORIENT_FL_RUNS = ROOT / "runs/orient_fl"
 ORIENT_FL_SCORES = ROOT / "analysis/cache/orient_fl"
+FULLER_RUNS = ROOT / "runs/orient_fuller"
+FULLER_SCORES = ROOT / "analysis/cache/orient_fuller"
 
 
-def orient_fl_heldout(cohort, pid):
-    """Tier E run directories that held THIS participant out: {model name: run dir}.
+def _cv_heldout(runs, scores, prefix, subject, out):
+    """CV folds under `runs` that did NOT train on `subject`, added to `out` as {model name: run dir}.
 
     orient_cv.py writes one scored CSV per split listing the subjects that split held out, so the assignment is read
     back from those rather than re-deriving the folds (same seed, same cohort order, but no need to load every
     record to find out). A TVS participant keeps one fold for both its lab and free-living records, so a held-out
-    participant is held out of both sessions. Leave-one-clinical-cohort-out is simply the model for its own cohort.
-    Returns nothing for a participant that appears in no split, so it is never scored by a model that trained on it.
+    participant is held out of both sessions. Adds nothing for a participant that appears in no split, so it is
+    never scored by a model that trained on it.
     """
-    out = {}
-    if not ORIENT_FL_RUNS.is_dir():
-        return out
-    subject = f"tvs_{pid}"
-    for arm_dir in sorted(p for p in (ORIENT_FL_RUNS / "cv").glob("*") if p.is_dir()):
+    for arm_dir in sorted(p for p in (runs / "cv").glob("*") if p.is_dir()):
         arm = arm_dir.name
         for fold_dir in sorted(p for p in arm_dir.glob("fold*") if (p / "model.pt").exists()):
-            csv = ORIENT_FL_SCORES / f"cv_{arm}_{fold_dir.name}.csv"
+            csv = scores / f"cv_{arm}_{fold_dir.name}.csv"
             if not csv.exists():
                 continue
             d = read(csv)
             if len(d) and subject in set(d[d.cohort.isin(["tvs", "tvs_fl"])].subject):
-                out[f"orient_fl_cv_{arm}"] = fold_dir
+                out[f"{prefix}_cv_{arm}"] = fold_dir
                 break                                   # a participant is held out by exactly one fold
-    loco = ORIENT_FL_RUNS / "loco_clin"
-    for arm_dir in sorted(p for p in loco.glob("*") if p.is_dir()):
-        run = arm_dir / f"clin_{cohort}"
-        if (run / "model.pt").exists():
-            out[f"orient_fl_loco_{arm_dir.name}"] = run
+
+
+def heldout_runs(cohort, pid):
+    """Run directories that held THIS participant out: {model name: run dir}.
+
+    Tier E (`orient_fl_cv_*`, trained on Clemson + OxWalk + MAREA + TVS lab + TVS FREE LIVING) and the matched
+    tier F CV arm (`fuller_cv_*`, the same arms trained on Clemson + OxWalk + MAREA + TVS lab, i.e. everything
+    except TVS free living). Scoring both held out makes `fuller_cv_<arm>` vs `orient_fl_cv_<arm>` a contrast in
+    exactly one thing -- whether free-living training data was present -- which the in-sample `fuller_*` rows
+    (the `full` protocol, in_training_tvs_lab=True) cannot give. Leave-one-clinical-cohort-out is simply the
+    model for this participant's own cohort.
+    """
+    out = {}
+    subject = f"tvs_{pid}"
+    if ORIENT_FL_RUNS.is_dir():
+        _cv_heldout(ORIENT_FL_RUNS, ORIENT_FL_SCORES, "orient_fl", subject, out)
+        for arm_dir in sorted(p for p in (ORIENT_FL_RUNS / "loco_clin").glob("*") if p.is_dir()):
+            run = arm_dir / f"clin_{cohort}"
+            if (run / "model.pt").exists():
+                out[f"orient_fl_loco_{arm_dir.name}"] = run
+    if FULLER_RUNS.is_dir():
+        _cv_heldout(FULLER_RUNS, FULLER_SCORES, "fuller", subject, out)
     return out
 
 
@@ -147,7 +163,7 @@ def load_models(device, only=None, cohort=None, pid=None):
             for arm in sorted(p.name for p in base.iterdir() if (p / "full/model.pt").exists()):
                 specs.append((f"{kind}_{arm}", kind, arm))
     if cohort is not None and pid is not None:
-        specs += [(n, "orient_fl", str(run)) for n, run in orient_fl_heldout(cohort, pid).items()]
+        specs += [(n, "heldout", str(run)) for n, run in heldout_runs(cohort, pid).items()]
     if only:
         specs = [s for s in specs if s[0] in only]
     return [Model(n, k, key, device) for n, k, key in specs]
