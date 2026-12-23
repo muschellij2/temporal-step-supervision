@@ -497,7 +497,7 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
   inconsistencies for anyone reusing it: the Zenodo description says 757 trials / 584 matched where the paper says 492
   validated / 395 triad-complete, and only 183 trials have valid timing-gate speeds. A stray Word lock file carrying a
   named person's internship application also ships in the archive; it was deleted from our copy.)
-* **StrikeWatch** (Ling et al., IEEE AIoT 2025, arXiv 2510.24738v2, `pubs/`; `data/strikewatch`, MIT code /
+* **StrikeWatch** (Ling et al., *2025 IEEE Annual Congress on AIoT*, 66-74; preprint arXiv 2510.24738v2 in `pubs/`; `data/strikewatch`, MIT code /
   CC-BY-NC-4.0 data). A custom 32 g wrist device, BMI323 IMU, 16 recruited and 12 released, two 1-minute outdoor
   running sessions each (one instructed forefoot, one heel), 25.3 min in total. Three blocking problems, the first two
   confirmed against the paper and the third measured here:
