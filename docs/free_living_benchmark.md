@@ -292,6 +292,22 @@ stepcount tasks pending. Neither failed loudly -- jobs simply sat in `PENDING` w
 `squeue -u $USER -h -t PENDING -o "%j %r" | sort | uniq -c` before concluding a TVS array is stuck, and stagger the two
 projects' arrays rather than running both at full width.
 
+### Dataset provenance, verified 2026-12-23
+
+* **Clemson** (Mattfeld, Jesch and Hoover; <https://cecas.clemson.edu/~ahoover/pedometer/>). 30 subjects,
+  ages 19-27, mean 21.9, 15 women, 27 right-handed and 3 left-handed (P016-P018), from
+  `data/clemson_demographics/demographics.csv` downloaded from the project site. Sensors on **wrist, hip and
+  ankle**; the page names no device and no native rate, and does not say which wrist -- the release is
+  resampled to 15 Hz and the raw files hold accelerometer, gyroscope and magnetometer. Gait types are
+  "regular" (walking a path), "semi-regular" (walking around a building) and "irregular" (walking around a
+  room). Ground truth is video; the page does not describe the marking procedure, but Mattfeld's 2018
+  dissertation is titled "...Using Video for Ground Truth". No licence or terms of use are stated on the page.
+* **MAREA** (Khandelwal and Wickstrom, *Gait Posture* 2017;51:84-90; `pubs/1-s2.0-S0966636216305859-main.pdf`).
+  **n = 20** healthy adults, 12 men and 8 women, mean age 33.4 (SD 7). Shimmer3 (Shimmer Research, Dublin),
+  +/-8 g, **128 Hz**, on waist, **left wrist** and both ankles. Only **19** are usable here: subject 4 is absent
+  from the source file (`data/marea/README.md`). Any count of 19 in this document is our subset, not the
+  published dataset.
+
 ## 11. Running: an external check, not part of this benchmark
 
 Everything in sections 1-10 is about walking. This section records a separate, **unregistered** result on other
@@ -463,8 +479,7 @@ it appears to measure as the endpoint result in section 10, in a different guise
 Wrist accelerometry plus per-step ground truth during running barely exists. Two candidate datasets were obtained and
 examined on 2026-12-22, and **neither can support a step-count comparison**:
 
-* **Ghaffarzadeh et al.** -- a multi-modal dataset for ground reaction force estimation using consumer wearable
-  sensors; called "MoveSmart" in earlier notes here, which is not its name (*Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
+* **MoveSmart** (Ghaffarzadeh et al., *Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
   Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch left wrist + waist at ~100 Hz with a force plate
   at 1000 Hz, 10 adults aged 26-41, walking / jogging / running / heel drops / step drops. The running is genuinely
   fast -- timing-gate speeds are 1.32 +- 0.18, **2.47 +- 0.34** and **3.71 +- 0.52 m/s** for walk, jog and run, well
