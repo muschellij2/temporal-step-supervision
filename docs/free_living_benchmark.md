@@ -207,8 +207,10 @@ would import a systematic overcount into the exposure. That error is **different
 is driven by non-walking arm movement, which varies with health and activity, so it would bias the exposure-mortality
 association rather than merely attenuate it. Two concrete consequences for that analysis: prefer **SSL over RF** (RF is
 worse on both endpoints here -- 34.0 vs 28.4 in-bout, 25.9 vs 21.7 whole-recording, and `07_gaitquality_mortality.R`
-currently prefers RF), and carry the whole-recording bias (MPE about -13%, a systematic undercount) into the
-sensitivity analysis rather than treating the counts as unbiased.
+now prefers SSL -- commit `35498bf`, "Use stepcount ssl as the primary model in 07 and 08b"; the
+comment at `07_gaitquality_mortality.R:290` still reads "RF, else SSL" and is stale), and carry the whole-recording
+bias (MPE about -13%, a systematic undercount) into the sensitivity analysis rather than treating the counts as
+unbiased.
 
 The SSL-over-RF point is much sharper than the TVS numbers alone suggest, and section 11 is why: on MAREA, **RF returns
 exactly zero steps for 19 of 29 running recordings**, because its walk detector fires on 11.9% of running windows
@@ -216,7 +218,10 @@ against 99.9% of walking windows. NHANES participants who run therefore contribu
 deleted, while otherwise-identical walkers do not. That is not noise and not a scale factor -- it is a *differential*
 undercount keyed to an activity that correlates with fitness, age and health, i.e. with mortality itself. Running
 `stepcount_rf` as first choice in `07_gaitquality_mortality.R` builds that structure directly into the exposure. SSL has
-no such hole (running MAPE 2.0%). This single finding is the strongest reason to switch, independent of the TVS result.
+no such hole (running MAPE 2.0%). This single finding is the strongest reason to have switched, independent of the TVS
+result -- and the switch has already happened, so this now reads as a *post hoc* justification of `35498bf` rather than
+a recommendation. The actionable remainder: any result still in circulation that was computed with RF daily steps
+carries this hole, and the stale comment at `07:290` should be corrected so nobody reverts the default.
 
 **The operational pitfall.** Both projects run as large Slurm arrays under one user, and JHPCE caps per *user*, not per
 project: the `shared` QOS allows `cpu=400, mem=2.50T`, and only the `normal` QOS is held, so there is no second pool.
@@ -290,13 +295,23 @@ Wrist accelerometry plus per-step ground truth during running barely exists. Two
 examined on 2026-12-22, and **neither can support a step-count comparison**:
 
 * **MoveSmart** (Ghaffarzadeh et al., *Sci Data* 2026, [10.1038/s41597-026-07183-6](https://doi.org/10.1038/s41597-026-07183-6);
-  Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch wrist + waist at ~100 Hz with AMTI force plates at
-  1000 Hz, 10 adults, walking/jogging/running/heel drops/step drops. Blocking: trials are **~5 s** (203 running and
-  jogging wrist trials, 17.0 min in total, median 4.8-5.0 s, only 4 trials >=10 s) -- shorter than stepcount's 10 s
-  window and far shorter than the U-Nets' 60 s window -- and the force plates are an overground runway capturing
-  **one contact per plate per trial**, so at most three labelled footfalls out of the ten-plus steps actually taken.
-  The reference is vGRF, not step events. Useful for impact and placement work; not a step-count benchmark.
-  (The Zenodo description says 757 trials / 584 matched where the paper says 492 validated / 395 triad-complete.)
+  Zenodo 17376717, CC-BY-4.0; `data/movesmart_zenodo`). Apple Watch left wrist + waist at ~100 Hz with a force plate
+  at 1000 Hz, 10 adults aged 26-41, walking / jogging / running / heel drops / step drops. The running is genuinely
+  fast -- timing-gate speeds are 1.32 +- 0.18, **2.47 +- 0.34** and **3.71 +- 0.52 m/s** for walk, jog and run, well
+  past anything in MAREA -- which makes it a real loss that it cannot be used. Two independent blockers:
+  1. Trials are a **single pass of a 10 m walkway**, so ~5 s of signal: 203 running and jogging wrist trials, 17.0 min
+     in total, median 4.8-5.0 s, only 4 trials >=10 s. That is shorter than stepcount's and ElderNet's 10 s window and
+     far shorter than the U-Nets' 60 s window, so no model here can score a trial as recorded. Stitching trials would
+     manufacture the continuity the protocol deliberately lacks.
+  2. There is no step reference even in principle. A **single AMTI OR6-7 plate** was used and "participants were
+     instructed to contact the plate with their right foot during locomotor passes" -- so the ground truth is
+     **one deliberate footfall per trial**, out of the ten or more steps actually taken, and the measured quantity is
+     vGRF rather than a step event.
+
+  Excellent for impact, vGRF and wrist-vs-waist placement work, which is what it was built for. (Note two
+  inconsistencies for anyone reusing it: the Zenodo description says 757 trials / 584 matched where the paper says 492
+  validated / 395 triad-complete, and only 183 trials have valid timing-gate speeds. A stray Word lock file carrying a
+  named person's internship application also ships in the archive; it was deleted from our copy.)
 * **StrikeWatch** (Ling et al., IEEE AIoT 2025, arXiv 2510.24738v2, `pubs/`; `data/strikewatch`, MIT code /
   CC-BY-NC-4.0 data). A custom 32 g wrist device, BMI323 IMU, 16 recruited and 12 released, two 1-minute outdoor
   running sessions each (one instructed forefoot, one heel), 25.3 min in total. Three blocking problems, the first two
@@ -307,8 +322,11 @@ examined on 2026-12-22, and **neither can support a step-count comparison**:
      filename. **This is the one dataset here that could be fixed by asking**: the per-step timings exist upstream.
   2. The series are not continuous recordings. Transition periods and the walking between the two sessions were cut
      and the remainder concatenated into two class pools, so cadence and inter-step intervals cross splice points.
-  3. The IMU was configured at **+-2 g** (stated in the paper, section IV). At running, that rails: **15-53% of samples
-     per recording** sit at the +-19.61 m/s^2 limit, and the paper's own Figure 4 shows signals flat-topped against it.
+  3. The IMU was configured at **+-2 g** (stated in the paper, section IV). At running, that rails. Quote the
+     denominator or the number is ambiguous: **8.9% of individual axis-samples** sit at the +-19.61 m/s^2 limit
+     (range 6.2-20.9% across recordings), which is **23.9% of time samples with at least one axis railed**
+     (range 15.3-52.9%). The second figure is the relevant one for a model that consumes all three axes or their
+     magnitude. The paper's own Figure 4 shows the signals flat-topped against the limit.
      The paper does not list this as a limitation -- its task is forefoot-vs-heel classification (best mean F1 0.847),
      for which clipped peaks evidently still carry signal. For counting or localising steps it is disqualifying.
 
