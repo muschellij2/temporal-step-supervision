@@ -296,12 +296,26 @@ projects' arrays rather than running both at full width.
 
 * **Clemson** (Mattfeld, Jesch and Hoover; <https://cecas.clemson.edu/~ahoover/pedometer/>). 30 subjects,
   ages 19-27, mean 21.9, 15 women, 27 right-handed and 3 left-handed (P016-P018), from
-  `data/clemson_demographics/demographics.csv` downloaded from the project site. Sensors on **wrist, hip and
-  ankle**; the page names no device and no native rate, and does not say which wrist -- the release is
-  resampled to 15 Hz and the raw files hold accelerometer, gyroscope and magnetometer. Gait types are
-  "regular" (walking a path), "semi-regular" (walking around a building) and "irregular" (walking around a
-  room). Ground truth is video; the page does not describe the marking procedure, but Mattfeld's 2018
-  dissertation is titled "...Using Video for Ground Truth". No licence or terms of use are stated on the page.
+  `data/clemson_demographics/demographics.csv` downloaded from the project site. The project **site** answers
+  none of the protocol questions -- no device, no native rate, no wrist side -- but the three project papers in
+  `pubs/` do (`mattfeld2017-pedom.pdf`, `mattfeld-diss.pdf`, `sensors-21-04260-v2.pdf`), and they agree:
+  three **Shimmer3** units on the **non-dominant** wrist, hip and non-dominant ankle, recording accelerometer
+  and gyroscope **at 15 Hz** (native, not resampled) at **+/-2 g** and +/-250 deg/s, synchronised to one
+  computer clock. So 15 Hz is the collection rate, not a downsampling we or the release applied, and because
+  placement is non-dominant the wrist side **varies by participant**: left for the 27 right-handed, right for
+  P016-P018. A participant also wore a Fitbit Charge 2 beside the wrist Shimmer3 (not in the release we use).
+  Gait types are "regular" (two laps of a ~400 m outdoor path), "semi-regular" (a scavenger hunt through a
+  building, including stairs) and "unstructured"/"irregular" (building a Lego toy from bins around a room),
+  about 10 min each. Ground truth is **manual annotation against synchronised 1280x720 / 30 fps iPhone 4 video**
+  of the feet and legs, marked in a custom tool; 20 participants annotated by Mattfeld and 10 by S. Madhivanan
+  with Mattfeld reviewing for consistency, ~4 h per participant, **60,853 steps** total. The papers single out
+  a low-cadence subclass they call **shifts** (weight transfers that are steps but not part of a repeating
+  pattern), which matters for us: the Clemson label set deliberately includes motions a cadence-locked model
+  will not see. No licence or terms of use are stated on the page.
+  One range check of our own: Clemson's +/-2 g is the narrowest full scale in the benchmark, but the wrist
+  signal reaches its 2.0419 g rail on only **0.068%** of axis samples (0.0074% irregular, 0.108% regular,
+  0.127% semi-regular, over 2.85 M samples), so the limit is nominal for walking and is not a confound in the
+  Clemson-vs-MAREA amplitude comparison.
 * **MAREA** (Khandelwal and Wickstrom, *Gait Posture* 2017;51:84-90; `pubs/1-s2.0-S0966636216305859-main.pdf`).
   **n = 20** healthy adults, 12 men and 8 women, mean age 33.4 (SD 7). Shimmer3 (Shimmer Research, Dublin),
   +/-8 g, **128 Hz**, on waist, **left wrist** and both ankles. Only **19** are usable here: subject 4 is absent
