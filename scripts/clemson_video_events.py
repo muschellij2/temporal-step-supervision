@@ -31,6 +31,7 @@ import csv
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -48,11 +49,16 @@ def published_count(clemson_root: Path, pid: str, act: str) -> int | None:
 
 
 def run_detect(har_repo: Path, pose: Path, out_prefix: Path, min_step: float,
-               extra: list[str] | None = None) -> int | None:
+               extra: list[str] | None = None, camera_motion: Path | None = None) -> int | None:
     """Run detect_events.py; return the heel-strike count, or None on failure."""
     out_prefix.parent.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, "-I", str(har_repo / "python" / "detect_events.py"), str(pose),
            "-o", str(out_prefix), "--min-step", f"{min_step}"] + (extra or [])
+    if camera_motion is not None:
+        if not camera_motion.exists():
+            print(f"  SKIP {pose.name}: no camera motion at {camera_motion}", file=sys.stderr)
+            return None
+        cmd += ["--camera-motion", str(camera_motion)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         print(f"  FAILED {pose.name}: {r.stderr.strip().splitlines()[-1:] or r.stdout}",
@@ -80,13 +86,24 @@ def main() -> int:
     ap.add_argument("--tune-all", action="store_true",
                     help="fit on every participant (reports a ceiling, not a held-out result)")
     ap.add_argument("--extra", default="", help="extra flags passed through to detect_events")
+    ap.add_argument("--arm", default="lr",
+                    help="name for this configuration; outputs go to <out>/<arm>/ so several "
+                         "detectors can be compared on the same pose files")
+    ap.add_argument("--camera-motion-root", default=None,
+                    help="dir of camera_motion.py npz laid out as <root>/<pid>/<activity>.npz; "
+                         "required by --extra '--detector groundvel'")
     args = ap.parse_args()
 
     har = Path(args.har_repo)
-    pose_root, out_root, clem = Path(args.pose), Path(args.out), Path(args.clemson)
+    pose_root, clem = Path(args.pose), Path(args.clemson)
+    out_root = Path(args.out) / args.arm
+    cm_root = Path(args.camera_motion_root) if args.camera_motion_root else None
     acts = [a for a in args.activities.split(",") if a]
     extra = args.extra.split() if args.extra else []
     tune = set(DEFAULT_TUNE if args.tune_all else args.tune.split(","))
+
+    def cm_for(pid: str, act: str) -> Path | None:
+        return (cm_root / pid / f"{act}.npz") if cm_root else None
 
     jobs = []
     for pdir in sorted(p for p in pose_root.iterdir() if p.is_dir()) if pose_root.is_dir() else []:
@@ -107,11 +124,13 @@ def main() -> int:
         print(f"sweeping on {len(sel)} videos from "
               f"{'ALL participants (ceiling)' if args.tune_all else f'{len(tune)} tuning participants'}")
         results = {}
+        tmpd = tempfile.mkdtemp(prefix="clemson_sweep_")
         for v in [float(x) for x in args.sweep_values.split(",")]:
             errs = []
             for pid, act, p in sel:
                 truth = published_count(clem, pid, act)
-                n = run_detect(har, p, Path("/tmp") / f"sweep_{pid}_{act}", v, extra)
+                n = run_detect(har, p, Path(tmpd) / f"sweep_{pid}_{act}", v, extra,
+                               cm_for(pid, act))
                 if truth and n is not None:
                     errs.append(100.0 * (n - truth) / truth)
             if errs:
@@ -126,17 +145,20 @@ def main() -> int:
         print(f"\nchosen by lowest MAPE on the tuning set: --min-step {best}")
         out_root.mkdir(parents=True, exist_ok=True)
         (out_root / "min_step.json").write_text(json.dumps(
-            dict(min_step=best, tuned_on=sorted(tune) if not args.tune_all else "all",
+            dict(arm=args.arm, min_step=best,
+                 tuned_on=sorted(tune) if not args.tune_all else "all",
                  activities=acts, sweep=results), indent=2))
         print(f"written -> {out_root / 'min_step.json'}")
         return 0
 
     rows = []
     for pid, act, p in jobs:
-        n = run_detect(har, p, out_root / pid / act, args.min_step, extra)
+        n = run_detect(har, p, out_root / pid / act, args.min_step, extra,
+                       cm_for(pid, act))
         truth = published_count(clem, pid, act)
         err = (100.0 * (n - truth) / truth) if (n is not None and truth) else None
-        rows.append(dict(participant=pid, activity=act, n_video=n, n_published=truth,
+        rows.append(dict(arm=args.arm, participant=pid, activity=act,
+                         n_video=n, n_published=truth,
                          count_err_pct=(round(err, 2) if err is not None else None),
                          held_out=pid not in tune))
         print(f"  {pid} {act:12s} video {str(n):>6s} vs published {str(truth):>6s}"
