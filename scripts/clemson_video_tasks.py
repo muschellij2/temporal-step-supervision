@@ -26,26 +26,29 @@ ACTS = ["Regular", "SemiRegular", "Irregular"]
 
 
 def probe(path: Path) -> dict:
-    """ffprobe a video; return {} if ffprobe is unavailable or fails."""
-    cmd = [
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,r_frame_rate,nb_frames,codec_name",
-        "-show_entries", "format=duration", "-of", "json", str(path),
-    ]
+    """Probe with the PIPELINE's own prober, so this record says what extract_pose.py will
+    actually use: upright (post-rotation) size, the frame rate it settled on, and whether it
+    had to fall back to passthrough decoding because the container's rate is unusable."""
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=True).stdout
-    except Exception as exc:  # noqa: BLE001
-        print(f"  ffprobe failed on {path.name}: {exc}", file=sys.stderr)
+        from common import probe as _probe  # har_realworld_annotation/python
+    except ImportError:
+        print("  cannot import the pipeline's probe; set --har-repo", file=sys.stderr)
         return {}
-    d = json.loads(out)
-    st = (d.get("streams") or [{}])[0]
-    num, _, den = (st.get("r_frame_rate") or "0/1").partition("/")
-    fps = float(num) / float(den) if den and float(den) else 0.0
-    return dict(
-        width=st.get("width"), height=st.get("height"), codec=st.get("codec_name"),
-        fps=round(fps, 4), nb_frames=st.get("nb_frames"),
-        duration_s=round(float(d.get("format", {}).get("duration", 0.0)), 3),
-    )
+    import warnings
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            info = _probe(path)
+        return dict(
+            width=info.width, height=info.height, fps=round(info.fps, 4),
+            duration_s=round(info.duration, 3), n_frames=info.n_frames,
+            rotation=getattr(info, "rotation", 0),
+            passthrough=bool(info.passthrough),
+            probe_warning="; ".join(str(x.message)[:120] for x in caught) or None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"  probe failed on {path.name}: {exc}", file=sys.stderr)
+        return {}
 
 
 def read_video_txt(d: Path) -> tuple[int | None, str | None]:
@@ -70,8 +73,11 @@ def main() -> int:
     ap.add_argument("--root", default="data/clemson_videos",
                     help="directory holding P001/.../Conv_*.mp4 (default: %(default)s)")
     ap.add_argument("--out", default="analysis/cache/clemson_video")
-    ap.add_argument("--no-probe", action="store_true", help="skip ffprobe (task list only)")
+    ap.add_argument("--no-probe", action="store_true", help="skip probing (task list only)")
+    ap.add_argument("--har-repo", default="/dcs05/ciprian/smart/har_realworld_annotation",
+                    help="sibling project supplying python/common.py (default: %(default)s)")
     args = ap.parse_args()
+    sys.path.insert(0, str(Path(args.har_repo) / "python"))
 
     root = Path(args.root)
     if not root.is_dir():
@@ -114,9 +120,15 @@ def main() -> int:
     print(f"{len(rows)} videos -> {out / 'videos.csv'}")
     if rows and not args.no_probe:
         import collections
-        shapes = collections.Counter((r.get("width"), r.get("height"), r.get("fps")) for r in rows)
-        for (w_, h_, f_), n in shapes.most_common():
-            print(f"  {n:3d} videos at {w_}x{h_} @ {f_} fps")
+        shapes = collections.Counter((r.get("width"), r.get("height"), r.get("rotation"))
+                                     for r in rows)
+        for (w_, h_, rot_), n in shapes.most_common():
+            print(f"  {n:3d} videos decode to {w_}x{h_} (container rotation {rot_} deg)")
+        fpss = sorted(r["fps"] for r in rows if r.get("fps"))
+        npass = sum(1 for r in rows if r.get("passthrough"))
+        print(f"  frame rate: min {fpss[0]:.3f}  median {fpss[len(fpss) // 2]:.3f}  "
+              f"max {fpss[-1]:.3f}  ({len(set(round(f, 2) for f in fpss))} distinct)")
+        print(f"  container rate unusable -> packets/duration + passthrough: {npass}/{len(rows)}")
         dur = [r["duration_s"] for r in rows if r.get("duration_s")]
         if dur:
             print(f"  duration: min {min(dur):.0f}s  median {sorted(dur)[len(dur) // 2]:.0f}s  "
