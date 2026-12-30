@@ -23,9 +23,13 @@ without recomputing it from the per-participant files.
 
 ## The claims to attack
 
-1. The model ranking **inverts** between the two endpoints. In-bout MAPE: `orient_fl_cv_xyz` 18.1 [14.8, 22.0],
-   `stepcount_ssl` 28.4 [23.4, 33.9]. Whole-recording MAPE: 105.3 [76.0, 149.0] and 21.7 [16.7, 27.6].
-   Paired contrast vs `stepcount_ssl`: -10.3 [-13.9, -7.0] in-bout, +83.6 [+55.4, +126.1] whole-recording.
+1. The model ranking **inverts** between the two endpoints. The extreme case is `orient_fl_cv_xyz`, in-bout
+   MAPE 18.1 [14.8, 22.0] against `stepcount_ssl` 28.4 [23.4, 33.9], whole-recording 105.3 [76.0, 149.0]
+   against 21.7 [16.7, 27.6]; paired contrast vs `stepcount_ssl` -10.3 [-13.9, -7.0] in-bout, +83.6
+   [+55.4, +126.1] whole-recording. **The paper does not lead with that arm** -- its headline inversion is
+   `stepcount_rf` against `orient_fl_cv_xyz_vm_mirror`, where RF is the worse in bouts (34.0 against 30.5) and
+   the better over the recording (25.9 against 29.1). Attack both: the extreme version is the easier target,
+   the headline version is the one a reviewer sees.
 2. The mechanism is a missing false-positive term: balanced accuracy is equal (.847 vs .849) with opposite
    sens/spec (.86/.83 vs .73/.97); 215.3 of 251.6 free-living hours are outside any reference bout.
 3. The reference is not the explanation: INDIP bouts span a median 96% of each recording, out-of-bout ENMO is
@@ -34,6 +38,23 @@ without recomputing it from the per-participant files.
 5. Augmentation and tier E conclusions are **endpoint-dependent**, not method facts (section 10).
 6. Rankings survive sensitivity (i) alignment-flagged excluded, (iv) right-wrist excluded, and a coverage
    restriction to span >= 90%.
+7. The **matched held-out contrast** isolates the free-living-training effect: `orient_fl_cv_xyz_place16`
+   against `fuller_cv_xyz_place16`, same recipe, same folds, paired over participants scored by both
+   (`MATCH_PAIRS` and `tab_fl_matched()` in `R/validation.R`). The claim is that free-living training gains
+   in bouts and does not over the whole recording, with a CI spanning zero. This is the paper's only arm that
+   escapes the tier E confound in claim 5's "go after" bullet, so it carries more weight than its size
+   suggests -- check the pairing, the folds, and that `n` is the matched intersection and not a union.
+8. **Running is a segmentation failure, not a counting one** (`sec-seg`, `sec-run-all`). Methods trained
+   without running do not merely mis-count it; several report essentially nothing (stepcount RF, `oxwalk`
+   ~4 steps/min against a true ~155), and ElderNet *inverts*, rising with cadence to about 140 steps/min and
+   then falling. Verify these are real detector behaviour and not a windowing or resampling artefact of our
+   harness -- a method fed the wrong sampling rate also goes silent.
+9. **Clemson's step labels, which this paper uses as ground truth, were themselves made from video.** An
+   independent check of that annotation now exists in the sibling repo
+   (`har_realworld_annotation/docs/clemson_validation.md`): a pose pipeline reproduces the published counts
+   to -0.26% (SD 4.40) per participant on 20 held-out people. It is **not** part of this paper's results and
+   should not be audited as such; it is listed so you know the Clemson reference has been probed and where.
+   Note the complication it surfaced: Clemson ships two annotation versions that disagree in 47 of 90 files.
 
 ## Defects already found and fixed -- verify the fixes, then look for the next one
 
@@ -75,6 +96,6 @@ without recomputing it from the per-participant files.
 ## Deliverable
 
 A findings list, most severe first. For each: the file and line, the specific wrong number or claim, what it
-should be, and the command that demonstrates it. Say plainly which of the six claims survive, which need
+should be, and the command that demonstrates it. Say plainly which of the nine claims survive, which need
 weakening, and which fail. If a claim survives, say what you ran to try to break it -- "looks fine" is not a
 finding and not a clearance.

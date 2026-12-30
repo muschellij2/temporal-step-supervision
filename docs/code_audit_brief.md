@@ -27,6 +27,13 @@ Report findings; do not refactor. Do not reformat, rename, or "improve" code you
 `paper.qmd` and `paper.pdf` are gitignored but present locally; `data/` and `analysis/cache/` are gitignored
 and are inputs, not code.
 
+**Out of scope.** `scripts/clemson_video_events.py`, `scripts/clemson_groundvel_tune.py` and
+`scripts/clemson_per_person.py`, together with the pose and camera-motion code in the sibling repo
+`har_realworld_annotation`, validate the Clemson *video annotation*. No number in `paper.qmd` comes from them.
+Skip them unless you are explicitly asked for a second pass; if you do look, the thing to check is the
+held-out split (parameters fitted on P001-P010, every reported figure on P011-P030) and that the groundvel
+summary reads the grid point `groundvel_choice.json` actually selected.
+
 **Do not run anything that needs the cluster, a GPU, or the full TVS data** — the TVS recordings exist only on
 JHPCE and are not yours to move. Everything you need to reason about is in the source plus the cached CSVs in
 `analysis/cache/`. You may run the R pipeline (`Rscript -e 'targets::tar_make()'`), the three scripts in
