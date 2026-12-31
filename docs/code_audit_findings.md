@@ -35,3 +35,40 @@ The local primary `analysis/cache/tvs_eval/per_participant/` directory and `runs
 1. A fixture with a missing wrist file must fail before writing `done.json`; a known no-wrist participant must be explicitly allowlisted.
 2. A miniature untagged-plus-tagged `per_participant` directory with one repeated model must make `summarise()` fail on duplicate `(cohort,id,session,unit,system,model)` keys.
 3. Recompute the running table from matched count windows and their matched reference events, asserting the same duration and the expected SSL -2.0% running median on the current fixture.
+
+---
+
+## Resolution of the two items that needed JHPCE (31 December 2026)
+
+Run as `tests/check_tvs_integrity.py` (SLURM job 38840376, repo root on JHPCE). Both of the audit's
+open suspicions are now closed against the **primary** cache, not only the MicroWB replicate.
+
+**Finding 5 (tagged scoring could double a model) — CLEARED.** 428 unit files, **106,988 rows,
+106,988 distinct `(cohort, id, session, unit, system, model)` keys**: no repeats between the
+untagged files and the `_stepcount_`, `_eldernet_` and `_fullercv_` rescores. Six zero-byte unit
+files were skipped, all belonging to `MS_2024` and `PFF_4059`, the two participants with no wrist
+IMU. The absence of a guard in `summarise()` remains a real hazard for future rescores; the check
+now exists to catch it.
+
+**Finding 6 (the cache key ignores the recipe) — CLEARED for the fold assignment.** Verified from
+the *training-time* record rather than circularly from the scored output: each fold's `config.txt`,
+written by `orient_cv.py` when the checkpoint was trained, lists `test_subjects`, and for all five
+CV arms that list matches the subjects the corresponding scored CSV reports, exactly. No participant
+is scored by a fold that did not hold them out, and each is held out by exactly one fold.
+
+| arm | TVS participants | pool | test sizes |
+|:--|--:|--:|:--|
+| `orient_fl/xyz` | 106 | 194 | 40, 40, 39, 39, 36 |
+| `orient_fl/xyz_place16` | 106 | 194 | 40, 40, 39, 39, 36 |
+| `orient_fl/xyz_vm_mirror` | 106 | 194 | 40, 40, 39, 39, 36 |
+| `fuller/xyz_place16` | 104 | 192 | 39, 39, 39, 39, 36 |
+| `fuller/xyz_place8` | 104 | 192 | 39, 39, 39, 39, 36 |
+
+What this does **not** establish: that `orient_cv.py`'s data loader honoured the split it recorded.
+It establishes that the split recorded at training time and the split the scores claim are the same
+split, which is the link the audit could not make from the scored CSVs alone.
+
+Two earlier failures of this check were defects in the check, not the data. It first required the
+`(n_train, n_test)` pair to be constant across folds; 194 subjects over 5 cohort-stratified folds
+cannot divide evenly, and the sums were constant throughout (154+40 = 155+39 = 158+36 = 194). It
+then failed on a zero-byte unit file, because `read_csv` raises before a frame exists to test.
