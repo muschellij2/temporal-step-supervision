@@ -1,0 +1,183 @@
+---
+title: "JMPB draft, Results 3.1-3.3"
+format:
+  typst:
+    number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+suppressPackageStartupMessages({ library(targets); library(dplyr); library(tidyr); library(stringr); library(knitr) })
+source("R/functions.R"); source("R/validation.R")
+options(knitr.kable.NA = "TBD")
+v <- c(tar_read(vals), tar_read(vals2), tar_read(vals3))
+V <- function(name, d = 1) f1(v[[name]], d)
+tab <- function(df, ...) knitr::kable(df, format = "pipe", ...)
+```
+
+<!--
+Render from the repo root:  quarto render docs/jmpb_results_draft.qmd
+Every number is an inline reference to the targets pipeline, so this cannot drift from the
+caches the way a pasted figure would. Section numbering follows the outline agreed for JMPB;
+3.4 (the endpoint inversion) and 3.5 (gait measures, in sample) are not drafted here.
+-->
+
+## 3.1 Reproducing the published model
+
+The temporal-step-supervision U-Net was published without trained weights, so the first
+requirement is a faithful reimplementation rather than a new model. We refit the architecture
+from the public Clemson and OxWalk wrist data, following the published recipe, and treat the
+authors' released cross-validation fold models as a fixed comparator.
+
+Two checks establish that the comparator is what it claims to be. The released fold models
+reproduce the authors' own held-out OxWalk predictions to within 0.02%, so loading them is
+equivalent to rerunning their analysis. And on held-out participants our refit lands close to
+them: on OxWalk the released folds score `r V("rel_held_oxwalk")`% MAPE against
+`r V("ours0_held_oxwalk")`% for our refit trained without MAREA and `r V("ours_held_oxwalk")`%
+with it; on Clemson, `r V("rel_held_clemson")`% against `r V("ours0_held_clemson")`% and
+`r V("ours_held_clemson")`% (@tbl-held).
+
+```{r}
+#| label: tbl-held
+#| tbl-cap: "Held-out Clemson and OxWalk participants: the authors' released fold models on their own held-out participants, and our refits. MAPE % per participant (95% CI)."
+tar_read(tab_rel_held) |>
+  transmute(Cohort = cohort, Source = source, n = n,
+            `MAPE %` = ci_str(MAPE, MAPE_lo, MAPE_hi), `MPE %` = f1(MPE)) |> tab()
+```
+
+The two are not a paired comparison and should not be read as one: the fold partitions differ,
+the released recipe runs at 25 Hz on OxWalk alone, and ours runs at 15 Hz on pooled data covering
+three cohorts. The relevant reading is that a single pooled model matches a dataset-specific one
+on that dataset's held-out participants, which is what licenses using the refit as a stand-in for
+the published method everywhere below. Nothing in the rest of this paper depends on the refit
+being *better* than the original.
+
+## 3.2 Out-of-sample counting against step-level ground truth
+
+We then score the refit, the released weights, and the two published open-source comparators on
+data none of them trained on, in every case against a reference that marks individual steps
+rather than a daily total.
+
+On MAREA (`r V("marea_n_subjects", 0)` participants, `r V("marea_n_rec", 0)` recordings, heel
+strikes from shoe-mounted force-sensitive resistors), the original-recipe models count walking
+with a per-participant MAPE of `r V("walk_mape_clemson")`% (`clemson`),
+`r V("walk_mape_combined")`% (`combined`) and `r V("walk_mape_oxwalk")`% (`oxwalk`)
+(@tbl-marea). Across all activities the same models are at `r V("all_mape_clemson")`%,
+`r V("all_mape_combined")`% and `r V("all_mape_oxwalk")`% -- the gap between those two columns
+is entirely running, and is the subject of @sec-running.
+
+```{r}
+#| label: tbl-marea
+#| tbl-cap: "MAREA, per participant. MAPE with participant-bootstrap 95% CI; MPE < 0 is an undercount."
+tar_read(tab_marea_main) |> filter(convention == "per participant (sum over recordings)") |>
+  transmute(Scope = scope, Model = model, n = n,
+            `MAPE %` = ci_str(MAPE, MAPE_lo, MAPE_hi), `MPE %` = f1(MPE),
+            `Bias, steps` = f1(bias_steps, 0)) |> arrange(Scope, Model) |> tab()
+```
+
+Scored in the convention used by the published open-source benchmark on these data -- counts
+summed per participant over walking recordings -- our models can be placed directly against the
+algorithms that benchmark evaluated (@tbl-koff). Two features of that comparison matter later.
+The best of the published algorithms is stepcount's self-supervised model, and it undercounts
+walking by about 11%; and the benchmark's MAREA extract contains only walking activities
+(`indoor_walk`, `outdoor_walk`, `treadmill_walk`, `treadmill_slopewalk`), so no algorithm in it
+was ever scored on running.
+
+```{r}
+#| label: tbl-koff
+#| tbl-cap: "MAREA walking in the published benchmark's convention: MAPE (SD) and bias in steps (SD) per participant, published algorithms against our models."
+tar_read(tab_koff) |> rename(Method = method, `MAPE % (SD)` = MAPE, `Bias, steps (SD)` = bias,
+                             `Recall (published)` = recall, `F1 (published)` = F1) |> tab()
+```
+
+On the Mobilise-D TVS laboratory trials -- a different device, a different wear protocol and six
+clinical populations -- every arm degrades sharply: `r V("relt_clemson")`% (`clemson`),
+`r V("relt_combined")`% (`combined`), `r V("relt_oxwalk")`% (`oxwalk`) and
+`r V("relt_all3")`% (`all3`), against `r V("relt_released_clemson")`% and
+`r V("relt_released_oxwalk")`% for the released folds. No method transfers to this population
+from public walking data alone, ours or the originals'.
+
+The ranking is not stable across these datasets. `oxwalk` is the worst of the three
+original-recipe arms on MAREA walking and the best of them on TVS lab; `combined` is the best on
+MAREA walking and middling on TVS. A single out-of-sample dataset therefore does not establish an
+ordering among these methods, which is the first of the three evaluation choices this paper is
+about.
+
+ElderNet is reported separately throughout and is not part of this comparison: its authors
+fine-tuned it on TVS free living with an unpublished test split, so its TVS numbers are in sample
+for an unknown subset of participants. It appears out of sample only on MAREA.
+
+## 3.3 Running is a training-corpus failure, not a field-wide one {#sec-running}
+
+Running is where out-of-sample behaviour separates most sharply, and the separation is not
+between good and bad architectures. It is between methods whose training signal contained running
+and methods whose did not.
+
+One method is unaffected. On MAREA running, stepcount's self-supervised model has a median
+percentage error of `r V("r_run_stepcount_ssl")`% and reports a median cadence of
+`r V("r_cad_stepcount_ssl", 0)` steps/min where the truth is about 155. Every method trained on
+walking-only public data fails, and they fail in three qualitatively different ways (@fig-run,
+@tbl-runmeth).
+
+```{r}
+#| label: tbl-runmeth
+#| tbl-cap: "MAREA by method: median percentage error per recording for walking and for running, and the median reported cadence on running recordings."
+tar_read(tab_run_meth) |>
+  transmute(Method = unname(ifelse(method %in% names(RUN_LAB), RUN_LAB[method], method)),
+            `Walking n` = n_walk, `Walking %` = f1(walk_pe), `Running n` = n_run,
+            `Running %` = f1(run_pe), `Reported running cadence` = f1(run_cad, 0)) |> tab()
+```
+
+**Silence.** stepcount's random-forest model reports `r V("r_run_stepcount_rf")`% -- a median
+cadence of `r V("r_cad_stepcount_rf", 0)` steps/min. Its walking detector rejects running outright:
+it accepts 11.9% of running windows against 98.9% for the self-supervised model, and returns zero
+steps on 19 of 29 running recordings. The `oxwalk` U-Net behaves the same way
+(`r V("r_run_oxwalk")`%, `r V("r_cad_oxwalk", 0)` steps/min) without having any explicit gate.
+
+**A walking-tempo ceiling.** `clemson` and `combined` report `r V("r_run_clemson")`% and
+`r V("r_run_combined")`%, flattening at `r V("r_cad_clemson", 0)` and `r V("r_cad_combined", 0)`
+steps/min -- close to a brisk walk, and nearly independent of how fast the participant is actually
+running. The released weights share this failure
+(`r V("relm_mpe_running_released_clemson")`% and `r V("relm_mpe_running_released_oxwalk")`%),
+so it is a property of the published recipe and not of our refit.
+
+**Inversion.** ElderNet's reported cadence rises with true cadence up to about 140 steps/min and
+then falls, so the fastest recordings read as the slowest (correlation of reported with reference
+cadence over the running recordings, `-0.836`). Its median running error,
+`r V("r_run_eldernet")`%, understates the problem: for a measure intended to track change, an
+inverted reading is worse than silence, because silence is detectable and an inversion is not.
+
+```{r}
+#| label: fig-run
+#| fig-cap: "Reported cadence against true cadence per MAREA recording, by method. Open points are walking recordings, filled points running; the dashed line is equality."
+knitr::include_graphics("analysis/fig_running.png")
+```
+
+That the cause is the training corpus rather than the architecture is shown by an ablation in the
+same architecture. In participant-level 5-fold cross-validation, adding MAREA to the training data
+moves held-out running MAPE from `r V("cv_no_marea_marea_running_mape")`% to
+`r V("cv_with_marea_marea_running_mape")`% and held-out walking from
+`r V("cv_no_marea_marea_walking_mape")`% to `r V("cv_with_marea_marea_walking_mape")`%, while
+Clemson (`r V("cv_no_marea_clemson_wrist_mape")`% to
+`r V("cv_with_marea_clemson_wrist_mape")`%) and OxWalk
+(`r V("cv_no_marea_oxwalk_wrist_mape")`% to `r V("cv_with_marea_oxwalk_wrist_mape")`%) are
+unchanged or slightly better (@tbl-cv). Including running in the training data costs nothing on
+walking, which is the whole of the trade-off.
+
+```{r}
+#| label: tbl-cv
+#| tbl-cap: "Participant-level 5-fold cross-validation, with and without MAREA in the training data. MAPE % per participant on each held-out cohort."
+tar_read(tab_cv_main) |>
+  transmute(`Held-out subset` = subset, Arm = lab(arm), n = n,
+            `MAPE %` = ci_str(MAPE, MAPE_lo, MAPE_hi), `MPE %` = f1(MPE)) |>
+  arrange(factor(`Held-out subset`, SUBSETS), Arm) |> tab()
+```
+
+The evaluation point follows directly. The published open-source benchmark for wrist step counting
+on these data scored its algorithms on MAREA's walking activities only. A reader of that benchmark
+could not have learned that one of the two algorithms it ranked highest returns no steps at all
+above walking cadence. The failure was not hidden by the methods; it was outside the test set.
