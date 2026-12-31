@@ -188,6 +188,7 @@ FL_LAB <- c(stepcount_ssl = "stepcount SSL", stepcount_rf = "stepcount RF", elde
             clemson = "clemson", oxwalk = "oxwalk", combined = "combined", all3 = "all3 (+ MAREA)",
             orient_xyz = "xyz", orient_xyz_vm_mirror = "xyz + VM + rot/mirror", orient_xyz_place8 = "xyz + place-8",
             orient_xyz_place16 = "xyz + place-16",
+            orient_fl_cv_xyz = "TVS free living, xyz", orient_fl_loco_xyz = "TVS free living, xyz (leave-one-cohort-out)",
             orient_fl_cv_xyz_place16 = "TVS free living, place-16", orient_fl_cv_xyz_vm_mirror = "TVS free living, VM + rot/mirror",
             fuller_cv_xyz_place16 = "TVS lab only, place-16", fuller_cv_xyz_place8 = "TVS lab only, place-8",
             fuller_xyz_place16 = "TVS lab, same people, place-16", fuller_xyz_place8 = "TVS lab, same people, place-8")
