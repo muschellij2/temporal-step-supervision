@@ -62,7 +62,12 @@ def check_duplicate_units() -> bool:
     frames = []
     empty = []
     for f in files:
-        d = pd.read_csv(f)
+        try:
+            d = pd.read_csv(f)
+        except pd.errors.EmptyDataError:
+            # a truly zero-byte file: no header at all, so read_csv raises before returning a frame
+            empty.append(f.name)
+            continue
         if d.empty:
             # MS_2024 and PFF_4059 have no wrist IMU, so their unit files are legitimately empty
             # and carry no key columns. An empty file cannot duplicate a row.
