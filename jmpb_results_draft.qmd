@@ -1,5 +1,5 @@
 ---
-title: "JMPB draft, Results 3.1-3.4"
+title: "JMPB draft: Results and Discussion"
 format:
   typst:
     number-sections: true
@@ -22,11 +22,14 @@ tab <- function(df, ...) knitr::kable(df, format = "pipe", ...)
 <!--
 Render from the repo root:  quarto render docs/jmpb_results_draft.qmd
 Every number is an inline reference to the targets pipeline, so this cannot drift from the
-caches the way a pasted figure would. Section numbering follows the outline agreed for JMPB;
-3.5 (gait measures, in sample) is not drafted here.
+caches the way a pasted figure would. Sections correspond to the agreed outline: 3.1 Reproducing the published model,
+3.2 Out-of-sample counting, 3.3 Running, 3.4 The scoring window, 3.5 Gait measures.
+3.5 is in sample and is reported as a ceiling, not a validation.
 -->
 
-## 3.1 Reproducing the published model
+# Results
+
+## Reproducing the published model {#sec-replicate}
 
 The temporal-step-supervision U-Net was published without trained weights, so the first
 requirement is a faithful reimplementation rather than a new model. We refit the architecture
@@ -56,7 +59,7 @@ on that dataset's held-out participants, which is what licenses using the refit 
 the published method everywhere below. Nothing in the rest of this paper depends on the refit
 being *better* than the original.
 
-## 3.2 Out-of-sample counting against step-level ground truth
+## Out-of-sample counting against step-level ground truth {#sec-oos}
 
 We then score the refit, the released weights, and the two published open-source comparators on
 data none of them trained on, in every case against a reference that marks individual steps
@@ -111,7 +114,7 @@ ElderNet is reported separately throughout and is not part of this comparison: i
 fine-tuned it on TVS free living with an unpublished test split, so its TVS numbers are in sample
 for an unknown subset of participants. It appears out of sample only on MAREA.
 
-## 3.3 Running is a training-corpus failure, not a field-wide one {#sec-running}
+## Running is a training-corpus failure, not a field-wide one {#sec-running}
 
 Running is where out-of-sample behaviour separates most sharply, and the separation is not
 between good and bad architectures. It is between methods whose training signal contained running
@@ -182,7 +185,7 @@ on these data scored its algorithms on MAREA's walking activities only. A reader
 could not have learned that one of the two algorithms it ranked highest returns no steps at all
 above walking cadence. The failure was not hidden by the methods; it was outside the test set.
 
-## 3.4 The scoring window decides the ranking {#sec-endpoint}
+## The scoring window decides the ranking {#sec-endpoint}
 
 The remaining choice is where the counts are added up. A wrist method run over a free-living
 recording produces steps everywhere; a foot-worn reference annotates walking bouts. Counts can
@@ -317,3 +320,160 @@ ten minutes**, with a median largest gap of `r V("cov_gap_med", 0)` s. We have n
 that bounds how much walking those gaps contain. The defensible claim is therefore not that one
 endpoint is correct, but that the two disagree systematically and in a direction set by a method's
 sensitivity/specificity trade, so reporting either alone determines the conclusion in advance.
+
+## What a gait-specific head adds, and what it costs to verify {#sec-gait}
+
+Everything above scores a single quantity, the step count. Clinically the interesting
+quantities are often the ones a step count is a proxy for: how fast someone walks, how long
+their stride is, how that changes. It is worth saying plainly what the compared methods can and
+cannot report. stepcount 3.2.4 emits step totals, walking minutes per day and two peak-cadence
+summaries, and nothing else; it has no speed, stride length or gait-quality output, and none can
+be derived from its outputs without a separate model. Our U-Net emits a per-sample step
+probability, from which cadence follows directly and speed does not. ElderNet, through the
+`gaitquality` pipeline, emits gait speed, stride length, cadence and a composite gait-quality
+score. On capability the comparison is one-sided, and that asymmetry is the reason ElderNet is
+in this paper at all.
+
+**These numbers are an in-sample ceiling and must be read as one.** ElderNet was fine-tuned by
+its authors on Mobilise-D TVS free living, and the test split for that fine-tuning is not
+published, so we cannot identify which of these participants were held out. Every value in
+@tbl-gait is therefore a best case: what the model achieves on data it has largely seen. We
+report it because a ceiling is informative — if the in-sample ceiling is already short of a
+clinically useful tolerance, no out-of-sample result will be better — and for no other reason.
+It is not a validation, and it is not comparable with the held-out numbers in @sec-oos, @sec-running and @sec-endpoint.
+
+```{r}
+#| label: tbl-gait
+#| tbl-cap: "ElderNet gait measures against their references. Free living: the gaitquality end-to-end output per participant against INDIP. Lab: per 10 s window against stereophotogrammetry, on windows at least 80% inside a walking bout. Reference check: INDIP against stereophotogrammetry on the same lab bouts, which bounds how much of the model's error can be blamed on the reference. MAPE is the median absolute percentage error; ICC is ICC(2,1), two-way random, absolute agreement."
+tar_read(tab_elder) |>
+  transmute(Level = level, Measure = measure, n = n, MAE = f1(mae, 3), Bias = f1(bias, 3),
+            `MAPE %` = f1(mape), `ICC(2,1)` = f1(icc, 2)) |> tab()
+```
+
+Three readings follow, and they point in different directions.
+
+*Relative ordering is good; absolute level is not.* In free living the end-to-end gait speed
+reaches ICC `r V("g_fl_sp_icc", 2)` across `r V("g_fl_sp_n", 0)` participants, which is high
+enough to rank people. The same column gives MAE `r V("g_fl_sp_mae", 3)` m/s with a bias of
+`r V("g_fl_sp_bias", 3)` m/s — the model reads systematically fast. A gait-speed difference of
+0.1 m/s is the figure usually cited as the smallest clinically meaningful change, so the bias
+alone is of the size an intervention study would be trying to detect. A measure can therefore be
+excellent for ordering participants and unusable for reporting an individual's speed, and the
+ICC does not distinguish the two cases.
+
+*The lab reference is not the limiting factor.* Against stereophotogrammetry, an optical
+reference independent of the wrist pipeline, window-level gait speed sits at MAE
+`r V("g_lab_sp_mae", 3)` m/s and stride length at `r V("g_lab_sl_mae", 3)` m with ICC
+`r V("g_lab_sl_icc", 2)` — appreciably worse than the free-living participant-level figures,
+as one expects when the averaging window shrinks from a whole recording to ten seconds. The
+obvious objection is that INDIP, not the model, is the weak link. It is not: on the same bouts
+INDIP agrees with stereophotogrammetry to MAE `r V("g_ref_sp_mae", 3)` m/s (ICC
+`r V("g_ref_sp_icc", 2)`) for speed and `r V("g_ref_sl_mae", 3)` m (ICC
+`r V("g_ref_sl_icc", 2)`) for stride length. The reference is roughly four times more accurate
+than the model it is being used to score, so the error in @tbl-gait is the model's.
+
+*Within a person, change is tracked.* Regressing predicted on reference speed within each
+participant who varied their speed (`r V("g_n", 0)` participants with at least five lab windows
+and a reference speed SD above 0.1 m/s) gives a median slope of `r V("g_slope_med", 2)`
+(IQR `r V("g_slope_q1", 2)` to `r V("g_slope_q3", 2)`). A slope of one means a real change of
+0.1 m/s shows up as a predicted change of 0.1 m/s. This is the most encouraging number here,
+and the one that matters for a repeated-measures design: the offset is a constant the design
+differences out, while the slope is what the design depends on. It is also the number most
+exposed to the in-sample caveat, since tracking within a person is exactly what fine-tuning on
+that person would teach.
+
+Taken together: a gait-specific head gives outputs a step counter cannot, at an in-sample
+ceiling that supports ranking and within-person change but not absolute reporting. What is
+missing is the test. No public wrist dataset we could find pairs free-living wrist
+accelerometry with a gait-speed reference in participants outside ElderNet's training data, so
+the out-of-sample version of @tbl-gait cannot currently be computed by anyone. That is a gap in
+the field's data, not a shortcoming of this model, and it is the reason this section reports a
+ceiling rather than a result.
+
+# Discussion
+
+## What this study establishes
+
+Four things, in descending order of how firmly they are established.
+
+**The U-Net replicates, and the published numbers were not optimistic.** Retraining the
+architecture from scratch on the original public corpora reproduces the published accuracy on
+held-out folds (@sec-replicate). This is worth stating because replication of a wearable-algorithm paper
+from its description alone is uncommon, and because everything downstream depends on it: a
+comparison of a model we built against models other people built is only interesting if our
+build is faithful.
+
+**Against step-level ground truth in data no method had seen, the ranking is not the published
+one.** Scored on datasets outside the training corpus of every method compared, with manually
+annotated or instrumented step references rather than another algorithm's output (@sec-oos), the
+models separate by an amount that matters and not in the order their individual papers imply.
+This is the ordinary consequence of each method having been validated on data of its authors'
+choosing, and the reason an external benchmark is not redundant with the original validations.
+
+**Running is a training-corpus failure, not a property of wrist sensing.** The step counter
+most widely recommended for research use reports essentially nothing during running, because its
+walking detector rejects running outright (@sec-running). A gait-specific network does something worse:
+its reported cadence rises with true cadence and then inverts, so the fastest recordings read as
+the slowest. Silence is detectable downstream; an inverted reading is not. But methods whose
+training signal contains running — stepcount SSL, and our own refit with MAREA in training —
+track running cadence accurately. The failure is therefore a fixable gap in what the field
+trains on, not a limit of what a wrist accelerometer can see.
+
+**The scoring window, not the model, decides the ranking.** On a clinical free-living benchmark
+the same two methods swap places between the pre-specified in-bout endpoint and the
+whole-recording endpoint, by a margin far larger than the difference between methods on either
+endpoint alone (@sec-endpoint). The mechanism is a detection trade, not a counting one, amplified by a
+reference that annotates about a seventh of recorded time. This is the result with the widest
+implication, because it applies to any study that scores a free-living step count inside
+reference-defined bouts, which is most of them.
+
+## Where the field's evaluation practice needs to change
+
+**Report both endpoints, always.** A free-living step-count validation that reports only the
+in-bout endpoint cannot detect false positives, by construction, because the reference does not
+annotate the time in which they occur. A validation that reports only the whole-recording
+endpoint charges methods for walking the reference missed. Neither is correct alone, and the
+choice between them is currently made in the protocol, before any data is seen, by a decision
+that looks procedural and is in fact the main determinant of the answer. Reporting both costs
+one extra column and converts a hidden choice into a visible disagreement.
+
+**Treat MAPE as a screening metric, not a conclusion.** MAPE is capped at 100% for an undercount
+and unbounded for an overcount. Any comparison in which one method undercounts and the other
+overcounts is therefore partly a comparison of which direction the method errs in. We found a
+ranking that reversed under MAPE and survived neither a symmetric error metric nor restriction
+to well-covered participants (@sec-endpoint), and we report it alongside the one that survives both,
+because the discipline is the point: a reversal under one metric on one subset is a candidate
+finding, and the cost of checking is a few lines of code.
+
+**Validate on steps, not on another algorithm.** Several widely used references for wrist step
+counting are themselves algorithmic. Where a step-level reference exists — video annotation,
+foot-worn instrumentation, pressure sensing — the comparison is of a different kind, and it is
+the kind that changed the ranking here.
+
+**Include running, or say that you did not.** Of the public datasets we could identify with
+wrist accelerometry and a trustworthy step reference, exactly one contains running. The clinical
+free-living benchmark used here contains none at all, across six populations and 108
+participants. A method can therefore be validated to a high standard and still be untested on an
+activity its users will perform.
+
+## Limitations
+
+The free-living reference annotates walking bouts, not continuous time; what happens between
+bouts is unobserved rather than known to be non-walking, and we have quantified how much time
+that is without being able to say what is in it. The ElderNet comparison is in sample and is
+reported as a ceiling (@sec-gait); it is not a validation, and nothing in this paper establishes how
+a gait-specific head generalises. The running evidence rests on a single dataset, which is a
+weak foundation for a claim about the field, mitigated only by the fact that the failures are
+mechanistic — a walking gate, a cadence ceiling — and visible in the model descriptions rather
+than inferred from the error alone. Finally, our own models are the ones we trained, and the
+comparison methods are ones we ran from published code with published weights; we have tried to
+make every comparison held out and every tier explicit, but a comparison run by the authors of
+one of the entrants is not the same as an independent one.
+
+## Conclusion
+
+A wrist step count is not one number but a number plus the window it was scored in, and the
+window has been doing more work in the literature than the models have. Across a replication,
+an out-of-sample comparison against step-level truth, a running failure, and a clinical
+free-living benchmark, the largest effects we found were not differences between algorithms.
+They were differences in how the same algorithm was scored.

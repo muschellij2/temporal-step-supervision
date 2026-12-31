@@ -279,7 +279,7 @@ tab_running_methods <- function(d) {
 load_cov <- function(stamp) if (length(stamp$files)) read_csv(stamp$files[1], show_col_types = FALSE) else NULL
 
 make_vals3 <- function(endp, endp_lab, match, clipt, runm, det = NULL, contr = NULL, rob = NULL,
-                       cov = NULL, flpart = NULL) {
+                       cov = NULL, flpart = NULL, gait = NULL, slope = NULL) {
   v <- list()
   key <- c("all3", "orient_xyz_place16", "released_clemson", "released_oxwalk", "stepcount_ssl", "stepcount_rf",
            "eldernet", "orient_fl_cv_xyz", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror",
@@ -337,6 +337,15 @@ make_vals3 <- function(endp, endp_lab, match, clipt, runm, det = NULL, contr = N
     for (k in c("a_in", "b_in", "a_all", "b_all", "n"))
       v[[paste0("rb_", pr, i, "_", k)]] <- pick(rob, pair == pr, view == vw, col = k)
   }
+  if (!is.null(gait)) {
+    lv <- c(fl = "free living, per participant", lab = "lab, per 10 s window",
+            ref = "lab reference check (INDIP vs stereophoto)")
+    ms <- c(sp = "gait speed (m/s)", cad = "cadence (steps/min)", sl = "stride length (m)")
+    for (a in names(lv)) for (b in names(ms)) for (k in c("n", "mae", "bias", "mape", "icc"))
+      v[[paste0("g_", a, "_", b, "_", k)]] <- pick(gait, level == lv[[a]], measure == ms[[b]], col = k)
+  }
+  if (!is.null(slope)) for (k in c("n", "slope_med", "slope_q1", "slope_q3"))
+    v[[paste0("g_", k)]] <- slope[[k]][1]
   v
 }
 
@@ -416,4 +425,101 @@ tab_fl_robust <- function(fl, cov = NULL, pairs = ROBUST_PAIRS, views = ROBUST_V
            reverses = sign(g("e_in", a) - g("e_in", b)) != sign(g("e_all", a) - g("e_all", b)))
   })
   sk %>% select(pair, view) %>% left_join(got, by = c("pair", "view"))
+}
+
+# ---------------------------------------------------------------------------
+# ElderNet gait measures (supplement).  These numbers are an IN-SAMPLE ceiling:
+# ElderNet was fine-tuned by its authors on TVS free living and the test split
+# is not published, so most of these participants were in its training data.
+# They bound what a gait-specific head can deliver, not what it generalises to.
+
+# ICC(2,1): two-way random effects, absolute agreement, single measurement.
+icc21 <- function(a, b) {
+  ok <- is.finite(a) & is.finite(b); a <- a[ok]; b <- b[ok]
+  n <- length(a); if (n < 3) return(NA_real_)
+  m <- cbind(a, b); k <- 2
+  gm <- mean(m); rm_ <- rowMeans(m); cm <- colMeans(m)
+  msr <- k * sum((rm_ - gm)^2) / (n - 1)
+  msc <- n * sum((cm - gm)^2) / (k - 1)
+  mse <- (sum((m - gm)^2) - (n - 1) * msr - (k - 1) * msc) / ((n - 1) * (k - 1))
+  (msr - mse) / (msr + (k - 1) * mse + k * (msc - mse) / n)
+}
+
+agree <- function(ref, pred, measure, level) {
+  ok <- is.finite(ref) & is.finite(pred); ref <- ref[ok]; pred <- pred[ok]
+  tibble(level = level, measure = measure, n = length(ref),
+         mae = mean(abs(pred - ref)), bias = mean(pred - ref),
+         mape = median(100 * abs(pred - ref) / ref), icc = icc21(ref, pred))
+}
+
+ELDER_DIR <- file.path(CACHE, "eldernet_tvs")
+
+# Stamp so the pipeline re-runs when the ElderNet cache changes.
+elder_stamp <- function() {
+  f <- c(file.path(ELDER_DIR, "participants.csv"),
+         list.files(file.path(ELDER_DIR, "per_participant"), "_lab_(windows|ref)\\.csv\\.gz$", full.names = TRUE))
+  f <- f[file.exists(f)]
+  if (!length(f)) return("missing")
+  paste0(length(f), ":", sum(file.size(f)))
+}
+
+tab_elder_gait <- function(stamp = NULL, min_cov = 0.8) {
+  sk <- expand_grid(level = c("free living, per participant", "lab, per 10 s window",
+                              "lab reference check (INDIP vs stereophoto)"),
+                    measure = c("gait speed (m/s)", "cadence (steps/min)", "stride length (m)")) %>%
+    mutate(n = NA_integer_, mae = NA_real_, bias = NA_real_, mape = NA_real_, icc = NA_real_)
+  pf <- file.path(ELDER_DIR, "participants.csv")
+  if (!file.exists(pf)) return(sk)
+  out <- list()
+
+  # (a) free living, participant level: gaitquality end to end vs INDIP.
+  p <- suppressMessages(readr::read_csv(pf, show_col_types = FALSE))
+  lv <- "free living, per participant"
+  out <- c(out, list(agree(p$ref_speed, p$e2e_speed, "gait speed (m/s)", lv),
+                     agree(p$ref_cadence, p$e2e_cadence, "cadence (steps/min)", lv),
+                     agree(p$ref_stride_length, p$e2e_stride_length, "stride length (m)", lv)))
+
+  # (b) lab, window level: ElderNet vs stereophotogrammetry, a reference INDIP
+  #     does not supply and that is independent of the free-living pipeline.
+  wf <- list.files(file.path(ELDER_DIR, "per_participant"), "_lab_windows\\.csv\\.gz$", full.names = TRUE)
+  if (length(wf)) {
+    w <- suppressMessages(purrr::map_dfr(wf, readr::read_csv, show_col_types = FALSE,
+                                         col_types = readr::cols(.default = readr::col_guess()))) %>%
+      filter(is.finite(coverage), coverage >= min_cov)
+    lv <- "lab, per 10 s window"
+    out <- c(out, list(agree(w$ref_speed, w$pred_gait_speed, "gait speed (m/s)", lv),
+                       agree(w$ref_cadence, w$pred_cadence, "cadence (steps/min)", lv),
+                       agree(w$ref_stride_length, w$pred_stride_length, "stride length (m)", lv)))
+  }
+
+  # (c) how good is the reference itself?  INDIP against stereophoto on the same trials.
+  rf <- list.files(file.path(ELDER_DIR, "per_participant"), "_lab_ref\\.csv\\.gz$", full.names = TRUE)
+  if (length(rf)) {
+    r <- suppressMessages(purrr::map_dfr(rf, readr::read_csv, show_col_types = FALSE))
+    lv <- "lab reference check (INDIP vs stereophoto)"
+    out <- c(out, list(agree(r$stereo_speed, r$indip_speed, "gait speed (m/s)", lv),
+                       agree(r$stereo_cadence, r$indip_cadence, "cadence (steps/min)", lv),
+                       agree(r$stereo_stride_length, r$indip_stride_length, "stride length (m)", lv)))
+  }
+  got <- bind_rows(out)
+  sk %>% select(level, measure) %>% left_join(got, by = c("level", "measure"))
+}
+
+# Does ElderNet track speed *within* a person, even where the absolute level is
+# biased?  Slope of predicted on reference speed per participant, lab windows,
+# for people who actually varied their speed.  1 = tracks change fully.
+elder_slope <- function(stamp = NULL, min_cov = 0.8, min_win = 5, min_sd = 0.1) {
+  wf <- list.files(file.path(ELDER_DIR, "per_participant"), "_lab_windows\\.csv\\.gz$", full.names = TRUE)
+  if (!length(wf)) return(tibble(n = NA_integer_, slope_med = NA_real_, slope_q1 = NA_real_, slope_q3 = NA_real_))
+  w <- suppressMessages(purrr::map_dfr(wf, function(f) {
+    d <- readr::read_csv(f, show_col_types = FALSE)
+    d$pid <- sub("_lab_windows\\.csv\\.gz$", "", basename(f)); d
+  })) %>% filter(is.finite(coverage), coverage >= min_cov,
+                 is.finite(ref_speed), is.finite(pred_gait_speed))
+  s <- w %>% group_by(pid) %>%
+    filter(n() >= min_win, sd(ref_speed) > min_sd) %>%
+    summarise(slope = stats::coef(stats::lm(pred_gait_speed ~ ref_speed))[2], .groups = "drop") %>%
+    filter(is.finite(slope))
+  tibble(n = nrow(s), slope_med = median(s$slope),
+         slope_q1 = unname(quantile(s$slope, 0.25)), slope_q3 = unname(quantile(s$slope, 0.75)))
 }
