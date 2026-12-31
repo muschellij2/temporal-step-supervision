@@ -24,6 +24,10 @@ compares the two, per arm and fold:
   (b) across folds within an arm, TVS test sets are disjoint and cover         (a real partition)
   (c) n_train_subjects + |test_subjects| is constant across folds              (no silent change)
 
+Note on (c): the fold SIZES legitimately differ -- 194 subjects over 5 folds cannot be equal, and
+the split is stratified by cohort on top of that. What must not differ is the TOTAL, because that
+is the training pool. Testing the (train, test) pair instead of the sum flags every honest run.
+
 (a) failing means a participant may be scored by a model that trained on them -- the assumption the
 paper's central contrast rests on. (c) failing means folds were rebuilt without the scores being
 regenerated, which is exactly what the recipe-blind cache key in orient_cv.py permits.
@@ -56,17 +60,29 @@ def check_duplicate_units() -> bool:
         return True
 
     frames = []
+    empty = []
     for f in files:
         d = pd.read_csv(f)
+        if d.empty:
+            # MS_2024 and PFF_4059 have no wrist IMU, so their unit files are legitimately empty
+            # and carry no key columns. An empty file cannot duplicate a row.
+            empty.append(f.name)
+            continue
         missing = [k for k in KEY if k not in d.columns]
         if missing:
-            print(f"CHECK 1  FAIL  {f.name} lacks {missing}")
+            print(f"CHECK 1  FAIL  {f.name} is non-empty but lacks {missing}")
             return False
         d = d[KEY].copy()
         # which file a row came from, so a duplicate can be attributed to its rescore
         d["_src"] = "untagged" if f.name.count("_") == 2 else f.name
         frames.append(d)
 
+    if empty:
+        print(f"CHECK 1  {len(empty)} empty unit files skipped (no wrist IMU): "
+              f"{', '.join(sorted(empty)[:6])}{' ...' if len(empty) > 6 else ''}")
+    if not frames:
+        print("CHECK 1  FAIL  every unit file was empty")
+        return False
     all_rows = pd.concat(frames, ignore_index=True)
     dup_mask = all_rows.duplicated(subset=KEY, keep=False)
     n_dup = int(dup_mask.sum())
@@ -108,7 +124,8 @@ def check_heldout() -> bool:
         for arm_dir in sorted(p for p in cvdir.glob("*") if p.is_dir()):
             arm = arm_dir.name
             seen: dict[str, str] = {}
-            sizes = set()
+            sizes: set[int] = set()
+            fold_sizes: list[tuple[str, int, int]] = []
             for fold_dir in sorted(p for p in arm_dir.glob("fold*") if (p / "model.pt").exists()):
                 cfg = read_config(fold_dir)
                 if "test_subjects" not in cfg:
@@ -117,8 +134,10 @@ def check_heldout() -> bool:
                     continue
                 test = {s for s in cfg["test_subjects"].split(",") if s.startswith("tvs_")}
                 if "n_train_subjects" in cfg:
-                    sizes.add((int(cfg["n_train_subjects"]),
-                               len(cfg["test_subjects"].split(","))))
+                    n_tr = int(cfg["n_train_subjects"])
+                    n_te = len(cfg["test_subjects"].split(","))
+                    sizes.add(n_tr + n_te)
+                    fold_sizes.append((fold_dir.name, n_tr, n_te))
 
                 csv = scores / f"cv_{arm}_{fold_dir.name}.csv"
                 if not csv.exists():
@@ -153,11 +172,15 @@ def check_heldout() -> bool:
             # (c) the pool must not change between folds
             if len(sizes) > 1:
                 ok = False
-                print(f"CHECK 2  FAIL  {prefix}/{arm}: (n_train, n_test) differs across folds: "
+                print(f"CHECK 2  FAIL  {prefix}/{arm}: the subject pool differs across folds: "
                       f"{sorted(sizes)} -- folds were rebuilt without regenerating scores")
+                for name, n_tr, n_te in fold_sizes:
+                    print(f"           {name}: {n_tr} train + {n_te} test = {n_tr + n_te}")
             if seen:
+                pool = sorted(sizes)[0] if len(sizes) == 1 else sorted(sizes)
                 print(f"CHECK 2  {prefix}/{arm}: {len(seen)} TVS participants over "
-                      f"{len(set(seen.values()))} folds, pool {sorted(sizes)}")
+                      f"{len(set(seen.values()))} folds, constant pool {pool}, "
+                      f"test sizes {[n_te for _, _, n_te in fold_sizes]}")
     return ok
 
 
