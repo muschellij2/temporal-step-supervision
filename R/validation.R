@@ -279,7 +279,7 @@ tab_running_methods <- function(d) {
 load_cov <- function(stamp) if (length(stamp$files)) read_csv(stamp$files[1], show_col_types = FALSE) else NULL
 
 make_vals3 <- function(endp, endp_lab, match, clipt, runm, det = NULL, contr = NULL, rob = NULL,
-                       cov = NULL, flpart = NULL, gait = NULL, slope = NULL) {
+                       cov = NULL, flpart = NULL, gait = NULL, slope = NULL, cadcorr = NULL) {
   v <- list()
   key <- c("all3", "orient_xyz_place16", "released_clemson", "released_oxwalk", "stepcount_ssl", "stepcount_rf",
            "eldernet", "orient_fl_cv_xyz", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror",
@@ -346,6 +346,11 @@ make_vals3 <- function(endp, endp_lab, match, clipt, runm, det = NULL, contr = N
   }
   if (!is.null(slope)) for (k in c("n", "slope_med", "slope_q1", "slope_q3"))
     v[[paste0("g_", k)]] <- slope[[k]][1]
+  if (!is.null(cadcorr)) for (sb in c(run = "running units", all = "all units"))
+    for (k in c("n", "rho", "rho_lo", "rho_hi", "r")) {
+      nm <- names(which(c(run = "running units", all = "all units") == sb))
+      v[[paste0("cc_", nm, "_", k)]] <- pick(cadcorr, subset == sb, col = k)
+    }
   v
 }
 
@@ -522,4 +527,37 @@ elder_slope <- function(stamp = NULL, min_cov = 0.8, min_win = 5, min_sd = 0.1) 
     filter(is.finite(slope))
   tibble(n = nrow(s), slope_med = median(s$slope),
          slope_q1 = unname(quantile(s$slope, 0.25)), slope_q3 = unname(quantile(s$slope, 0.75)))
+}
+
+# ElderNet's cadence inversion, as a number rather than a hardcoded one.  Over the
+# *running* units the rank correlation between reported and true cadence is strongly
+# negative; over all units it is weakly positive, because the walking units are on the
+# rising limb.  Reporting the running figure alone would hide that, so return both.
+elder_cad_corr <- function(stamp = NULL, model = "eldernet", B = 2000, seed = 7) {
+  f <- file.path(CACHE, "running_cadence.csv")
+  sk <- tibble(subset = c("running units", "all units"), n = NA_integer_,
+               rho = NA_real_, rho_lo = NA_real_, rho_hi = NA_real_, r = NA_real_)
+  if (!file.exists(f)) return(sk)
+  d <- suppressMessages(readr::read_csv(f, show_col_types = FALSE)) %>%
+    filter(method == model, is.finite(true), is.finite(pred)) %>%
+    mutate(run = as.character(run) %in% c("True", "TRUE"))
+  one <- function(x, lab) {
+    if (nrow(x) < 4) return(tibble(subset = lab, n = nrow(x), rho = NA_real_, rho_lo = NA_real_,
+                                   rho_hi = NA_real_, r = NA_real_))
+    set.seed(seed)
+    subj <- unique(x$subject)
+    bs <- replicate(B, {
+      s <- sample(subj, length(subj), replace = TRUE)
+      y <- purrr::map_dfr(s, ~ x[x$subject == .x, ])
+      if (nrow(y) < 4 || sd(y$true) == 0 || sd(y$pred) == 0) NA_real_
+      else suppressWarnings(stats::cor(y$true, y$pred, method = "spearman"))
+    })
+    tibble(subset = lab, n = nrow(x),
+           rho = stats::cor(x$true, x$pred, method = "spearman"),
+           rho_lo = unname(quantile(bs, 0.025, na.rm = TRUE)),
+           rho_hi = unname(quantile(bs, 0.975, na.rm = TRUE)),
+           r = stats::cor(x$true, x$pred))
+  }
+  got <- bind_rows(one(d %>% filter(run), "running units"), one(d, "all units"))
+  sk %>% select(subset) %>% left_join(got, by = "subset")
 }

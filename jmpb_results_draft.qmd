@@ -149,8 +149,11 @@ running. The released weights share this failure
 so it is a property of the published recipe and not of our refit.
 
 **Inversion.** ElderNet's reported cadence rises with true cadence up to about 140 steps/min and
-then falls, so the fastest recordings read as the slowest (correlation of reported with reference
-cadence over the running recordings, `-0.836`). Its median running error,
+then falls, so the fastest recordings read as the slowest: over the `r V("cc_run_n", 0)` running units the
+rank correlation of reported with reference cadence is `r V("cc_run_rho", 2)`
+(95% CI `r V("cc_run_rho_lo", 2)` to `r V("cc_run_rho_hi", 2)` by subject-cluster bootstrap), while over all
+`r V("cc_all_n", 0)` units it is `r V("cc_all_rho", 2)` -- the walking units sit on the rising limb and hide
+the turn. Its median running error,
 `r V("r_run_eldernet")`%, understates the problem: for a measure intended to track change, an
 inverted reading is worse than silence, because silence is detectable and an inversion is not.
 
@@ -455,6 +458,80 @@ wrist accelerometry and a trustworthy step reference, exactly one contains runni
 free-living benchmark used here contains none at all, across six populations and 108
 participants. A method can therefore be validated to a high standard and still be untested on an
 activity its users will perform.
+
+## Future directions: two models, one backbone
+
+The two strongest comparators in this paper are not independent. stepcount SSL and ElderNet are
+both built on the same self-supervised representation: the 18-layer ResNet-V2 that Yuan and
+colleagues pretrained on roughly 700,000 person-days of UK Biobank wrist accelerometry, and
+both consume the same 10 s window. What differs is everything downstream. stepcount fine-tunes
+those weights on OxWalk -- 39 healthy adults, walk versus non-walk labels -- and reads steps off
+the detected walking. ElderNet inserts a second, domain-adaptive self-supervised stage on 950
+unlabelled older adults from the Rush Memory and Aging Project, then fine-tunes on 83
+Mobilise-D participants against an INDIP reference, and the `gaitquality` wrapper adds the gait
+metric heads.
+
+That shared origin turns the comparison between them into something more useful than a ranking.
+Architecture and pretraining are held fixed by construction, so every difference we measure is
+attributable to the fine-tuning stage. Three of our results read differently in that light.
+
+**The running inversion is a fine-tuning artefact, and it should be recoverable.** stepcount SSL
+tracks running cadence to `r V("r_run_stepcount_ssl")`%. ElderNet, on the same recordings,
+inverts (@sec-running). The two share a representation pretrained on free-living data that
+certainly contains running, so the information needed to represent running is in the backbone
+both of them started from, and ElderNet's fine-tuning removed access to it. Older adults with
+Parkinson's disease, COPD or a recent hip fracture do not run, so 83 such participants cannot
+teach a model where the walking distribution ends. This yields a direct experiment: refit
+ElderNet with the backbone frozen to varying depth, and with and without a running corpus such
+as MAREA in the fine-tuning set, and test whether the inversion disappears. If freezing depth
+alone fixes it, the finding is catastrophic forgetting of a pretrained capability, which is a
+general caution for every clinically fine-tuned wearable model, not a quirk of one network.
+
+**The domain-adaptive stage is the cheapest thing stepcount is missing.** ElderNet's second SSL
+stage needs no labels -- only unlabelled wrist data from the population of interest, which
+exists in quantity (NHANES, the UK Biobank subsets, MAP itself). If that stage is what lets
+ElderNet reach sensitivity `r V("d_sens_eldernet", 3)` at specificity `r V("d_spec_eldernet", 3)`
+on clinical free-living data, against `r V("d_sens_stepcount_ssl", 3)` and
+`r V("d_spec_stepcount_ssl", 3)` for stepcount, then a step counter could claim the same gain
+without collecting a single new label. The ablation is well posed: take the published stepcount
+recipe, insert an unlabelled domain-adaptive stage on clinical free-living data, change nothing
+else, and score on the benchmark used here. Our own matched contrast (@sec-endpoint) is the
+template -- hold the recipe and the folds fixed and vary one ingredient -- and it is the only
+design that can attribute a gain to a cause.
+
+**What fine-tuning needs is not more data but data that spans the deployment distribution.**
+It is worth stating the comparison plainly: a model fine-tuned on 39 healthy adults beats a
+model fine-tuned on 83 clinical participants on out-of-sample running and on whole-recording
+counting, while losing to it inside reference bouts. Scale is not the axis that separated them.
+Three specific gaps are visible from our results, and each is addressable:
+
+1. *Activity range.* One of the public wrist datasets with a trustworthy step reference contains
+   running, and the clinical free-living benchmark used here contains none at all across six
+   populations. Any fine-tuning corpus assembled from these sources is a walking corpus.
+2. *Labelled non-walking time.* Every corpus in this comparison labels walking bouts.
+   `r V("h_out_pc", 0)`% of recorded free-living time falls outside every reference bout, and
+   that is exactly where both models' whole-recording errors live (@sec-endpoint). A model is
+   never shown a labelled example of the activity it most often mistakes for walking. Annotating
+   non-walking free-living time is less glamorous than collecting more gait, and would probably
+   do more.
+3. *Wrist side and sensor orientation.* Our augmentation results bear on this directly: the
+   training cohorts are not a single wrist side, and the fine-tuning corpora are too small to
+   cover the variation by sampling it.
+
+**A practical warning for benchmarks, including this one.** When two entrants share a pretrained
+backbone, their errors are correlated and their agreement is not independent evidence. A
+consensus between stepcount SSL and ElderNet on a recording says less than a consensus between
+either and a method with a different lineage. As self-supervised pretraining consolidates onto a
+small number of public checkpoints -- a desirable thing for reproducibility -- the effective
+number of independent methods in a benchmark falls below the number of entries. Benchmarks
+should report lineage alongside performance.
+
+Finally, the capability gap runs one way. A step counter that also reported gait speed would be
+more clinically useful than one that did not, and the shared backbone makes a combined model
+straightforward to specify: one representation, multiple heads, trained on the union of the
+label types each corpus happens to carry. What blocks it is not architecture. It is that no
+public dataset pairs free-living wrist accelerometry with a gait-speed reference in participants
+outside the training data of the models that would be tested on it (@sec-gait).
 
 ## Limitations
 

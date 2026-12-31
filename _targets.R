@@ -121,9 +121,10 @@ list(
   tar_target(stamp_elder,    elder_stamp(), cue = tar_cue("always")),
   tar_target(tab_elder,      tab_elder_gait(stamp_elder)),
   tar_target(tab_elder_sl,   elder_slope(stamp_elder)),
+  tar_target(tab_elder_cad,  elder_cad_corr(stamp_runcad)),
   tar_target(vals3, make_vals3(tab_fl_endp, tab_fl_endp_lab, tab_fl_match, tab_clip, tab_run_meth,
                                tab_fl_detect_main, tab_fl_contr, tab_fl_rob, cov, fl$part,
-                               tab_elder, tab_elder_sl)),
+                               tab_elder, tab_elder_sl, tab_elder_cad)),
 
   # ---- the paper (PDF via Typst; tar_quarto tracks the tar_read() calls inside the .qmd)
   tar_quarto(paper, "paper.qmd", quiet = FALSE)

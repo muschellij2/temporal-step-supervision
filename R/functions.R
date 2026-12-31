@@ -53,8 +53,13 @@ summ_metric <- function(p, by) {
            MPE = mean(.x$pe), bias_steps = mean(.x$err))
   }) %>% ungroup()
 }
-ci_str <- function(m, lo, hi, d = 1) ifelse(is.na(m), "TBD", sprintf(paste0("%.", d, "f (%.", d, "f, %.", d, "f)"), m, lo, hi))
-f1 <- function(x, d = 1) ifelse(is.na(x), "TBD", formatC(x, format = "f", digits = d))
+# Typst renders a bare "-" before a digit as a minus only in some positions (not, for
+# instance, straight after an open paren), so negatives printed inconsistently across a
+# table.  Emit U+2212 ourselves and leave nothing to the typesetter.  Word hyphens
+# ("free-living") are untouched: the pattern only fires before a digit or decimal point.
+mn <- function(x) gsub("(^|[^0-9A-Za-z])-(?=[0-9.])", "\\1\u2212", x, perl = TRUE)
+ci_str <- function(m, lo, hi, d = 1) ifelse(is.na(m), "TBD", mn(sprintf(paste0("%.", d, "f (%.", d, "f, %.", d, "f)"), m, lo, hi)))
+f1 <- function(x, d = 1) ifelse(is.na(x), "TBD", mn(formatC(x, format = "f", digits = d)))
 
 subset_defs <- function(d) {
   run <- str_detect(d$activity, "run")
@@ -120,13 +125,13 @@ published_koffman <- tribble(   # Koffman et al., MAREA walking: MAPE (SD), bias
 
 tab_koffman <- function(d) {
   pub <- published_koffman %>% transmute(method = paste(method, "(published)"),
-                                         MAPE = sprintf("%.1f (%.0f)", MAPE, MAPE_sd), bias = sprintf("%.0f (%.0f)", bias, bias_sd),
+                                         MAPE = mn(sprintf("%.1f (%.0f)", MAPE, MAPE_sd)), bias = mn(sprintf("%.0f (%.0f)", bias, bias_sd)),
                                          recall = sprintf("%.2f", recall), F1 = sprintf("%.2f", F1))
   if (is.null(d)) ours <- tibble(method = paste(MODELS3, "(this work)"), MAPE = "TBD", bias = "TBD", recall = "n/a", F1 = "n/a")
   else {
     p <- d %>% filter(kind == "walk") %>% part_level("model")
-    ours <- p %>% group_by(model) %>% summarise(MAPE = sprintf("%.1f (%.0f)", mean(ape), sd(ape)),
-                                                bias = sprintf("%.0f (%.0f)", mean(err), sd(err)), .groups = "drop") %>%
+    ours <- p %>% group_by(model) %>% summarise(MAPE = mn(sprintf("%.1f (%.0f)", mean(ape), sd(ape))),
+                                                bias = mn(sprintf("%.0f (%.0f)", mean(err), sd(err))), .groups = "drop") %>%
       transmute(method = paste(model, "(this work)"), MAPE, bias, recall = "n/a", F1 = "n/a")
   }
   bind_rows(pub, ours)
@@ -464,7 +469,7 @@ tab_cohort_numbers <- function(cs) {
     col <- rows[[m]]
     vals <- map_chr(names(cohorts), function(c) {
       r <- filter(cs, cohort == c)
-      if (is.na(col)) sprintf("%.0f-%.0f", r$cadence_p5, r$cadence_p95) else fmt(col, r[[col]])
+      if (is.na(col)) sprintf("%.0f\u2013%.0f", r$cadence_p5, r$cadence_p95) else fmt(col, r[[col]])
     })
     tibble(Metric = m) %>% bind_cols(as_tibble(setNames(as.list(vals), unname(cohorts))))
   })
