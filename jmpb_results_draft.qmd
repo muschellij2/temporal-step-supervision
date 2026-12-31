@@ -1,5 +1,5 @@
 ---
-title: "JMPB draft, Results 3.1-3.3"
+title: "JMPB draft, Results 3.1-3.4"
 format:
   typst:
     number-sections: true
@@ -23,7 +23,7 @@ tab <- function(df, ...) knitr::kable(df, format = "pipe", ...)
 Render from the repo root:  quarto render docs/jmpb_results_draft.qmd
 Every number is an inline reference to the targets pipeline, so this cannot drift from the
 caches the way a pasted figure would. Section numbering follows the outline agreed for JMPB;
-3.4 (the endpoint inversion) and 3.5 (gait measures, in sample) are not drafted here.
+3.5 (gait measures, in sample) is not drafted here.
 -->
 
 ## 3.1 Reproducing the published model
@@ -181,3 +181,139 @@ The evaluation point follows directly. The published open-source benchmark for w
 on these data scored its algorithms on MAREA's walking activities only. A reader of that benchmark
 could not have learned that one of the two algorithms it ranked highest returns no steps at all
 above walking cadence. The failure was not hidden by the methods; it was outside the test set.
+
+## 3.4 The scoring window decides the ranking {#sec-endpoint}
+
+The remaining choice is where the counts are added up. A wrist method run over a free-living
+recording produces steps everywhere; a foot-worn reference annotates walking bouts. Counts can
+then be compared inside those bouts, which is what the reference can adjudicate, or over the whole
+recording, which is what a step count actually means to a user. Both appear in the literature,
+frequently without the choice being stated. We pre-registered the first as primary and the second
+as a sensitivity analysis, and report both for every method on `r V("e_n", 0)` participants'
+free-living recordings against the INDIP reference.
+
+The two orderings disagree. Against stepcount's self-supervised model -- the strongest available
+comparator, and the best performer in the published benchmark of @sec-running -- our free-living
+trained U-Net scores `r V("e_in_orient_fl_cv_xyz")`% MAPE inside reference bouts against
+`r V("e_in_stepcount_ssl")`%, and `r V("e_all_orient_fl_cv_xyz")`% over the whole recording
+against `r V("e_all_stepcount_ssl")`%. Paired over participants, that is
+**`r V("c_in_delta_orient_fl_cv_xyz")` points in its favour in bouts**
+(95% CI `r V("c_in_lo_orient_fl_cv_xyz")` to `r V("c_in_hi_orient_fl_cv_xyz")`) and
+**`r V("c_all_delta_orient_fl_cv_xyz")` points against it over the recording**
+(`r V("c_all_lo_orient_fl_cv_xyz")` to `r V("c_all_hi_orient_fl_cv_xyz")`): both intervals
+exclude zero, with opposite signs. The same model, the same participants, the same reference --
+only the window changes. It replicates under an independent fold scheme, leave-one-clinical-cohort-out
+(`r V("c_in_delta_orient_fl_loco_xyz")` [`r V("c_in_lo_orient_fl_loco_xyz")`,
+`r V("c_in_hi_orient_fl_loco_xyz")`] and `r V("c_all_delta_orient_fl_loco_xyz")`
+[`r V("c_all_lo_orient_fl_loco_xyz")`, `r V("c_all_hi_orient_fl_loco_xyz")`]).
+
+```{r}
+#| label: tbl-endp
+#| tbl-cap: "Mobilise-D TVS free living, per participant, both endpoints. Tier A = public walking data only; B = the original authors' released weights; C = published comparators; D = ElderNet, fine-tuned by its authors on TVS free living with an unpublished test split, so in sample here and not comparable with the rest; E = our recipe with TVS lab and free-living data in training, scored held out; F = the same recipe with TVS lab only."
+tar_read(tab_fl_endp) |>
+  transmute(Tier = tier, Model = lab(model), `Saw` = saw, n = n,
+            `In-bout MAPE %` = ci_str(MAPE, MAPE_lo, MAPE_hi), `Whole-recording MAPE %` = f1(MAPE_all),
+            `Steps/h outside bouts` = f1(out_steps_per_h, 0)) |> tab()
+```
+
+### Is the reversal an artefact of the metric or the reference?
+
+Two objections have to be met before the reversal can be attributed to the endpoint. MAPE is
+asymmetric -- unbounded above, capped at 100 below -- so it punishes overcounting harder than
+equal-sized undercounting, and overcounting is exactly what the whole-recording endpoint exposes.
+And participants whose reference covers little of their recording contribute most of the
+out-of-bout time, so they could be driving the result on their own. @tbl-rob recomputes both
+endpoints under a symmetric percentage error, and again on the
+`r V("rb_sota3_n", 0)` participants whose reference spans at least 90% of the recording.
+
+```{r}
+#| label: tbl-rob
+#| tbl-cap: "Does the ordering still invert? Mean per-participant error for each pair under three views. `reverses` is TRUE when the method that is better in bouts is worse over the whole recording."
+tar_read(tab_fl_rob) |>
+  transmute(Pair = recode(pair, sota = "U-Net (raw) vs stepcount SSL",
+                                prior = "U-Net (VM+mirror) vs stepcount RF"),
+            View = view, n = n, `A, in bouts` = f1(a_in), `B, in bouts` = f1(b_in),
+            `A, whole` = f1(a_all), `B, whole` = f1(b_all), Reverses = reverses) |> tab()
+```
+
+For the comparison against the state of the art the reversal survives both: under symmetric error
+`r V("rb_sota2_a_in")`% against `r V("rb_sota2_b_in")`% in bouts and `r V("rb_sota2_a_all")`%
+against `r V("rb_sota2_b_all")`% over the recording; restricted to well-covered participants,
+`r V("rb_sota3_a_in")`% against `r V("rb_sota3_b_in")`% and `r V("rb_sota3_a_all")`% against
+`r V("rb_sota3_b_all")`%.
+
+It does not survive for every pair, and the exception is instructive. An earlier version of this
+analysis led with a different pair -- the augmented U-Net against stepcount's random-forest model
+-- whose ordering also inverts under MAPE. Under symmetric error and under the coverage
+restriction it does not: the random-forest model is simply worse on both endpoints, and its
+apparent whole-recording advantage was the asymmetry of MAPE plus 24 poorly-covered participants.
+We report it here rather than omitting it, because the lesson is the paper's own: a reversal
+observed under one metric on one subset is not yet a finding.
+
+### Why the endpoint matters: the in-bout window cannot see false positives
+
+The mechanism is visible in walking detection rather than in counts. Across the same participants,
+the raw free-living U-Net and stepcount SSL have **almost identical balanced accuracy**
+(`r V("d_bal_acc_orient_fl_cv_xyz", 3)` against `r V("d_bal_acc_stepcount_ssl", 3)`) built from
+opposite trades: sensitivity `r V("d_sens_orient_fl_cv_xyz", 3)` against
+`r V("d_sens_stepcount_ssl", 3)`, specificity `r V("d_spec_orient_fl_cv_xyz", 3)` against
+`r V("d_spec_stepcount_ssl", 3)` (@tbl-detect). One method finds more of the walking and accepts
+more non-walking; the other is cautious both ways.
+
+```{r}
+#| label: tbl-detect
+#| tbl-cap: "Walking detection in free living, mean per participant. Balanced accuracy is nearly equal across methods that trade sensitivity against specificity in opposite directions."
+tar_read(tab_fl_detect_main) |>
+  transmute(Model = lab(model), n = n, Sensitivity = f1(sens, 3), Specificity = f1(spec, 3),
+            `Balanced accuracy` = f1(bal_acc, 3)) |> tab()
+```
+
+Only one of those trades is charged for by the in-bout endpoint. Of
+`r V("h_total", 0)` free-living hours in this cohort, `r V("h_out", 0)` lie outside every
+reference walking bout -- `r V("h_out_pc", 0)`% of the recorded time. Scoring inside bouts
+therefore evaluates about a seventh of the data, and a method's false positives, which by
+definition occur where the reference says there is no walking, fall entirely in the part that is
+not scored. A sensitivity-favouring method is rewarded for what it recovers and never billed for
+what it invents.
+
+The counts agree. The methods that look worst inside bouts report the most steps outside them:
+`r V("e_out_orient_fl_cv_xyz", 0)` steps per hour outside every reference bout for the raw
+free-living arm against `r V("e_out_stepcount_ssl", 0)` for stepcount SSL (@tbl-endp).
+
+### The same effect within one model
+
+The comparison above still confounds two things, because the U-Net and stepcount differ in
+architecture and in training data at once. A matched contrast removes the first. The arms
+`fuller_cv_xyz_place16` and `orient_fl_cv_xyz_place16` are the same recipe with the same folds,
+each scored only by a model that held the participant out, and differ in exactly one respect:
+whether TVS free-living data was in training.
+
+```{r}
+#| label: tbl-match
+#| tbl-cap: "Matched held-out contrast: the same recipe and folds, with and without TVS free-living data in training. Positive difference favours the arm trained with it."
+tar_read(tab_fl_match) |>
+  transmute(Session = session, Endpoint = endpoint, n = n, Without = f1(without), With = f1(with),
+            Difference = f1(diff), `95% CI` = sprintf("%.2f to %.2f", diff_lo, diff_hi)) |> tab()
+```
+
+Free-living training is worth `r V("m_fl_in_diff", 2)` points on the in-bout endpoint
+(95% CI `r V("m_fl_in_diff_lo", 2)` to `r V("m_fl_in_diff_hi", 2)`, n = `r V("m_fl_in_n", 0)`)
+and `r V("m_fl_all_diff", 2)` points over the whole recording, with an interval spanning zero
+(`r V("m_fl_all_diff_lo", 2)` to `r V("m_fl_all_diff_hi", 2)`). The signed error gives the
+mechanism: the arm trained without free-living data sits at
+`r V("e_mpe_all_fuller_cv_xyz_place16")`% over the recording and the arm trained with it at
+`r V("e_mpe_all_orient_fl_cv_xyz_place16")`%. Free-living training teaches the model to fire more
+often. Inside bouts, where every method undercounts, firing more helps; outside them it is pure
+cost, and the primary endpoint cannot see the cost.
+
+### What this does not establish
+
+The whole-recording endpoint carries the opposite bias, and we cannot dismiss it. It charges a
+method for out-of-bout steps that may be walking the reference missed. The reference is good --
+INDIP bouts span a median `r V("cov_span_med")`% of each recording, and out-of-bout acceleration
+is a small fraction of in-bout -- but a median span is not continuous annotation:
+**`r V("cov_gap10_n", 0)` of `r V("cov_n", 0)` recordings contain an inter-bout gap longer than
+ten minutes**, with a median largest gap of `r V("cov_gap_med", 0)` s. We have no measurement
+that bounds how much walking those gaps contain. The defensible claim is therefore not that one
+endpoint is correct, but that the two disagree systematically and in a direction set by a method's
+sensitivity/specificity trade, so reporting either alone determines the conclusion in advance.

@@ -80,7 +80,8 @@ tab_seg_zero_shot <- function(s) {
 # ---------------------------------------------------------------------------------------------- TVS free living (tvs_eval)
 load_fl <- function(stamp) {
   rd <- function(name) { f <- stamp$files[basename(stamp$files) == name]; if (length(f)) read_csv(f, show_col_types = FALSE) else NULL }
-  list(part = rd("summary_participants.csv"), bouts = rd("summary_bouts.csv"), align = rd("summary_align.csv"), drift = rd("summary_drift.csv"))
+  list(part = rd("summary_participants.csv"), bouts = rd("summary_bouts.csv"), align = rd("summary_align.csv"),
+       drift = rd("summary_drift.csv"), contrast = rd("summary_contrasts.csv"), detect = rd("summary_detection.csv"))
 }
 tab_fl_models <- function(fl, session_ = "free_living", system_ = "INDIP", count = "mass_in") {
   sk <- tibble(model = FL_MODELS, in_training_tvs_lab = str_detect(FL_MODELS, "^fuller"), n = NA_integer_, MAPE = NA_real_,
@@ -174,6 +175,7 @@ FL_TIERS <- tibble::tribble(
   "stepcount_ssl",              "C",   "nothing",
   "stepcount_rf",               "C",   "nothing",
   "eldernet",                   "D",   "TVS free living (in sample)",
+  "orient_fl_cv_xyz",           "E",   "TVS lab + free living (held out)",
   "orient_fl_cv_xyz_place16",   "E",   "TVS lab + free living (held out)",
   "orient_fl_cv_xyz_vm_mirror", "E",   "TVS lab + free living (held out)",
   "fuller_cv_xyz_place16",      "F",   "TVS lab (held out)",
@@ -273,10 +275,14 @@ tab_running_methods <- function(d) {
 }
 
 # ---------------------------------------------------------------------------------------------- inline values, benchmark
-make_vals3 <- function(endp, endp_lab, match, clipt, runm) {
+load_cov <- function(stamp) if (length(stamp$files)) read_csv(stamp$files[1], show_col_types = FALSE) else NULL
+
+make_vals3 <- function(endp, endp_lab, match, clipt, runm, det = NULL, contr = NULL, rob = NULL,
+                       cov = NULL, flpart = NULL) {
   v <- list()
   key <- c("all3", "orient_xyz_place16", "released_clemson", "released_oxwalk", "stepcount_ssl", "stepcount_rf",
-           "eldernet", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror", "fuller_cv_xyz_place16", "fuller_cv_xyz_place8")
+           "eldernet", "orient_fl_cv_xyz", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror",
+           "fuller_cv_xyz_place16", "fuller_cv_xyz_place8")
   for (m in key) {
     v[[paste0("e_in_", m)]]   <- pick(endp, model == m, col = "MAPE")
     v[[paste0("e_all_", m)]]  <- pick(endp, model == m, col = "MAPE_all")
@@ -299,5 +305,114 @@ make_vals3 <- function(endp, endp_lab, match, clipt, runm) {
     v[[paste0("r_walk_", m)]] <- pick(runm, method == m, col = "walk_pe")
     v[[paste0("r_cad_", m)]]  <- pick(runm, method == m, col = "run_cad")
   }
+  if (!is.null(det)) {
+    for (m in DETECT_MODELS) for (k in c("sens", "spec", "bal_acc"))
+      v[[paste0("d_", k, "_", m)]] <- pick(det, model == m, col = k)
+    # NB the detection file's walk_s/rest_s span only the units detection was evaluated on
+    # (246.1 h), which is not the recording total. The hours quoted in the text come from the
+    # participant summary below, the same source every count in the paper is scored against.
+    v[["d_h_detect"]] <- pick(det, model == FL_SOTA, col = "h_total")
+  }
+  if (!is.null(flpart)) {
+    q <- flpart %>% filter(session == "free_living", system == "INDIP", model == FL_SOTA)
+    v[["h_bout"]]  <- sum(q$bout_s) / 3600
+    v[["h_out"]]   <- sum(q$out_s) / 3600
+    v[["h_total"]] <- (sum(q$bout_s) + sum(q$out_s)) / 3600
+    v[["h_out_pc"]] <- 100 * sum(q$out_s) / (sum(q$bout_s) + sum(q$out_s))
+  }
+  if (!is.null(cov)) {
+    u <- cov %>% group_by(id) %>% summarise(gap = max(gap_max_s), span = max(span_frac), .groups = "drop")
+    v[["cov_n"]]        <- nrow(u)
+    v[["cov_gap10_n"]]  <- sum(u$gap > 600, na.rm = TRUE)
+    v[["cov_gap_med"]]  <- median(u$gap, na.rm = TRUE)
+    v[["cov_span_med"]] <- 100 * median(u$span, na.rm = TRUE)
+  }
+  if (!is.null(contr)) for (m in CONTRAST_MODELS) for (st in c("MAPE", "MAPE_all"))
+    for (k in c("delta", "lo", "hi"))
+      v[[paste0("c_", if (st == "MAPE") "in" else "all", "_", k, "_", m)]] <-
+        pick(contr, model == m, stat == st, col = k)
+  if (!is.null(rob)) for (pr in names(ROBUST_PAIRS)) for (i in seq_along(ROBUST_VIEWS)) {
+    vw <- ROBUST_VIEWS[i]
+    for (k in c("a_in", "b_in", "a_all", "b_all", "n"))
+      v[[paste0("rb_", pr, i, "_", k)]] <- pick(rob, pair == pr, view == vw, col = k)
+  }
   v
+}
+
+# ---------------------------------------------------------------------------------------- the endpoint contrast (3.4)
+# Everything below exists because the endpoint claim has to survive three attacks, not one: the
+# comparator being the state of the art rather than a weak method, the metric not manufacturing the
+# reversal, and the reference's coverage not driving it. Each is computed here rather than quoted,
+# so a change upstream moves the paper instead of silently contradicting it.
+
+FL_SOTA <- "stepcount_ssl"
+
+# Mean per-participant sensitivity/specificity on walking detection. Equal balanced accuracy with
+# opposite sens/spec is the mechanism behind the inversion: the in-bout endpoint scores only the
+# seconds the reference calls walking, so it cannot see a method's false positives at all.
+DETECT_MODELS <- c("orient_fl_cv_xyz", "orient_fl_cv_xyz_place16", "orient_fl_cv_xyz_vm_mirror",
+                   "stepcount_ssl", "stepcount_rf", "eldernet")
+tab_fl_detect <- function(fl, models = DETECT_MODELS) {
+  sk <- tibble(model = models, n = NA_integer_, sens = NA_real_, spec = NA_real_, bal_acc = NA_real_,
+               h_walk = NA_real_, h_rest = NA_real_, h_total = NA_real_)
+  if (is.null(fl$detect)) return(sk)
+  got <- fl$detect %>% filter(model %in% models) %>% group_by(model) %>%
+    summarise(n = n(), sens = mean(sens), spec = mean(spec), bal_acc = mean(bal_acc),
+              h_walk = sum(walk_s) / 3600, h_rest = sum(rest_s) / 3600, .groups = "drop") %>%
+    mutate(h_total = h_walk + h_rest)
+  sk %>% select(model) %>% left_join(got, by = "model")
+}
+
+# Paired participant-bootstrap contrasts against the state of the art, both endpoints. A claim that
+# a method beats the field in bouts and loses over the recording is only worth making against the
+# best available comparator, so the reference is stepcount SSL and not the weakest entrant.
+CONTRAST_MODELS <- c("orient_fl_cv_xyz", "orient_fl_loco_xyz", "orient_fl_cv_xyz_place16",
+                     "orient_fl_cv_xyz_vm_mirror", "stepcount_rf", "eldernet")
+tab_fl_contrast <- function(fl, models = CONTRAST_MODELS, ref = FL_SOTA) {
+  sk <- expand_grid(model = models, stat = c("MAPE", "MAPE_all")) %>%
+    mutate(delta = NA_real_, lo = NA_real_, hi = NA_real_)
+  if (is.null(fl$contrast)) return(sk)
+  got <- fl$contrast %>%
+    filter(session == "free_living", system == "INDIP", vs == ref,
+           model %in% models, stat %in% c("MAPE", "MAPE_all")) %>%
+    select(model, stat, delta, lo, hi)
+  sk %>% select(model, stat) %>% left_join(got, by = c("model", "stat"))
+}
+
+# Symmetric percentage error. MAPE is unbounded above and capped at 100 below, so it punishes an
+# overcount harder than an equal-sized undercount -- and the whole-recording endpoint is where the
+# overcounting happens. If a rank reversal is an artefact of that asymmetry it will not survive here.
+smape <- function(est, ref) 200 * abs(est - ref) / (est + ref)
+
+# Pairs whose ordering is claimed to invert between endpoints. `sota` is the claim the paper makes;
+# `prior` is the pair an earlier draft led with, kept so the table shows which survives and which
+# does not rather than quietly dropping the one that fails.
+ROBUST_PAIRS <- list(sota  = c(a = "orient_fl_cv_xyz",           b = "stepcount_ssl"),
+                     prior = c(a = "orient_fl_cv_xyz_vm_mirror", b = "stepcount_rf"))
+ROBUST_VIEWS <- c("MAPE", "symmetric error", "MAPE, reference span >= 90%")
+
+tab_fl_robust <- function(fl, cov = NULL, pairs = ROBUST_PAIRS, views = ROBUST_VIEWS, min_span = 0.9) {
+  cells <- expand_grid(pair = names(pairs), view = views)
+  sk <- cells %>% mutate(n = NA_integer_, a_in = NA_real_, b_in = NA_real_,
+                         a_all = NA_real_, b_all = NA_real_, reverses = NA)
+  if (is.null(fl$part)) return(sk)
+  keep <- if (!is.null(cov)) cov %>% filter(span_frac >= min_span) %>% pull(id) %>% unique() else NULL
+  got <- pmap_dfr(cells, function(pair, view) {
+    a <- pairs[[pair]][["a"]]; b <- pairs[[pair]][["b"]]
+    p <- fl$part %>% filter(session == "free_living", system == "INDIP", model %in% c(a, b))
+    if (grepl("span", view)) {
+      if (is.null(keep)) return(tibble(pair = pair, view = view, n = NA_integer_, a_in = NA_real_,
+                                       b_in = NA_real_, a_all = NA_real_, b_all = NA_real_, reverses = NA))
+      p <- p %>% filter(id %in% keep)
+    }
+    err <- function(col) if (view == "symmetric error") smape(p[[col]], p$ref_steps)
+                         else 100 * abs(p[[col]] - p$ref_steps) / p$ref_steps
+    m <- p %>% mutate(e_in = err("mass_in"), e_all = err("mass_all")) %>% group_by(model) %>%
+      summarise(e_in = mean(e_in, na.rm = TRUE), e_all = mean(e_all, na.rm = TRUE), .groups = "drop")
+    g <- function(col, mod) { x <- m[[col]][m$model == mod]; if (length(x)) x[1] else NA_real_ }
+    tibble(pair = pair, view = view, n = n_distinct(p$id),
+           a_in = g("e_in", a), b_in = g("e_in", b), a_all = g("e_all", a), b_all = g("e_all", b),
+           reverses = sign(g("e_in", a) - g("e_in", b)) != sign(g("e_all", a) - g("e_all", b)))
+  })
+  sk %>% select(pair, view) %>% left_join(got, by = c("pair", "view"))
 }
