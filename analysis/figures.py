@@ -134,18 +134,19 @@ def running_rows():
     for _, r in cv.iterrows():
         rows.append(dict(method="with_marea", subject=r.subject, activity=r.activity,
                          true=60 * r.true / r.duration_s, pred=60 * r["mass"] / r.duration_s))
-    sc = pd.read_csv(CACHE / "marea_stepcount_windows.csv")
-    tr = c[c.model == "clemson"].set_index(["subject", "activity"])[["true", "duration_s"]]
-    for (m, s_, a), g in sc.groupby(["method", "subject", "activity"]):
-        key = (s_, a) if (s_, a) in tr.index else (str(s_), a)
-        if key not in tr.index:
+    # stepcount scores whole 10 s windows, so it does not cover the whole recording: a dropped tail
+    # window is up to 10 s of a ~180 s run. Dividing its counts by the covered span while dividing the
+    # reference by the full recording duration compares two different spans and biases every stepcount
+    # percentage (it put SSL's running median at -5.3% instead of -2.0%). marea_stepcount.py already
+    # counts reference events inside the span it actually scored; use that rather than recomputing.
+    mr = pd.read_csv(CACHE / "marea_running.csv")
+    # to_dict, not itertuples: the column is named `count`, which a namedtuple field would shadow
+    for r in mr[mr.method.isin(("stepcount_ssl", "stepcount_rf"))].to_dict("records"):
+        if not (r["covered_s"] > 0 and r["true"] > 0):
             continue
-        span = g.win_sec.sum()
-        if span <= 0:
-            continue
-        t = tr.loc[key]
-        rows.append(dict(method=m, subject=s_, activity=a,
-                         true=60 * t.true / t.duration_s, pred=60 * g.steps.sum() / span))
+        rows.append(dict(method=r["method"], subject=r["subject"], activity=r["activity"],
+                         true=60 * r["true"] / r["covered_s"],
+                         pred=60 * r["count"] / r["covered_s"]))
     w = pd.read_csv(CACHE / "eldernet_marea_force/windows.csv.gz")
     w = w[w.pred_step_count.notna()]
     for (s_, cond), g in w.groupby(["subject", "condition"]):
