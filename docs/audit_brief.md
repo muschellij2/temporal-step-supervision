@@ -32,8 +32,14 @@ without recomputing it from the per-participant files.
    the headline version is the one a reviewer sees.
 2. The mechanism is a missing false-positive term: balanced accuracy is equal (.847 vs .849) with opposite
    sens/spec (.86/.83 vs .73/.97); 215.3 of 251.6 free-living hours are outside any reference bout.
-3. The reference is not the explanation: INDIP bouts span a median 96% of each recording, out-of-bout ENMO is
-   8% of in-bout, and at most 9.9% of out-of-bout seconds are as active as the quietest quarter of walking.
+3. The reference is not the explanation -- **this claim failed its own audit and is restated here as it should
+   now read**: INDIP bouts span a median 96% of each recording, out-of-bout ENMO is 8% of in-bout, and 9.9% of
+   out-of-bout seconds (13.9% weighted by seconds) are as active as the quietest quarter of in-bout walking.
+   That last figure is an activity-threshold descriptor, NOT an upper bound -- walking below the threshold and
+   non-walking arm movement above it are both possible by construction. The span does not establish continuous
+   annotation either: 92 of 100 recordings contain an inter-bout gap over 10 minutes, median largest gap 2,224 s.
+   Attack what is left: given that missed walking cannot be excluded, how much of the whole-recording gap could
+   it plausibly account for, and does any conclusion in the paper require it to be zero?
 4. Sensitivity (ii) is a **null**: MicroWB nests inside CWP, so CWP u MicroWB = CWP (190,063 ICs, 34.94 h both).
 5. Augmentation and tier E conclusions are **endpoint-dependent**, not method facts (section 10).
 6. Rankings survive sensitivity (i) alignment-flagged excluded, (iv) right-wrist excluded, and a coverage

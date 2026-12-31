@@ -196,16 +196,17 @@ contrast settles half of it. `fuller_cv_xyz_place16` and `orient_fl_cv_xyz_place
 only by the 5-fold model that did not train on the participant being scored, and differ in exactly one thing: tier F
 trains on Clemson + OxWalk + MAREA + TVS **lab**, tier E adds TVS **free living**. (The `fuller_*` rows elsewhere in
 this document are the `full` protocol and are in-sample on TVS lab; these CV rows are not.) Paired participant
-bootstrap, 98 participants scored by both (`analysis/tvs_eval.py`, JHPCE job 38614268):
+bootstrap over the participants scored by both arms -- **98 in free living, 104 in lab**, which are different
+samples and must not be quoted as one (`analysis/tvs_eval.py`, JHPCE job 38614268):
 
-| | without free-living data | with it | difference [95% CI] |
-|:--|--:|--:|:--|
-| free-living, in-bout MAPE | 37.0 | 29.8 | **+7.2 [+5.7, +8.7]** |
-| free-living, MAPE_all | 24.4 | 21.9 | +2.5 [-2.4, +6.7] |
-| lab, in-bout MAPE | 25.7 | 22.7 | **+3.0 [+1.9, +4.2]** |
-| lab, MAPE_all | 19.8 | 20.1 | -0.4 [-3.6, +2.9] |
+| | n | without free-living data | with it | difference [95% CI] |
+|:--|--:|--:|--:|:--|
+| free-living, in-bout MAPE | 98 | 37.0 | 29.8 | **+7.24 [+5.80, +8.83]** |
+| free-living, MAPE_all | 98 | 24.4 | 21.9 | +2.53 [-2.24, +6.53] |
+| lab, in-bout MAPE | 104 | 25.7 | 22.7 | **+3.0 [+1.9, +4.2]** |
+| lab, MAPE_all | 104 | 19.8 | 20.1 | -0.4 [-3.6, +2.9] |
 
-Free-living training data is worth a tight, significant **7.2 points on the registered endpoint and nothing
+Free-living training data is worth a tight, significant **7.24 points on the registered endpoint and nothing
 measurable on the whole recording**. The mechanism is the one the headline rests on: it teaches the model to fire
 more (`MPE_all` moves from -8.6 to +6.5, undercount to overcount), which the in-bout endpoint rewards as recovered
 steps and the whole-recording endpoint charges back as false positives. This is the inversion demonstrated
@@ -245,8 +246,14 @@ The honest limits belong next to the claim. 100 participants at ~2.5 h each -- n
 system, almost all left wrist; 40% of units alignment-flagged (rankings survive sensitivity (i), but it is a lot); and
 the headline comparison against stepcount is confounded, since tier E differs from it in in-domain training data
 *and* free-living training data at once (the matched contrast above separates the second of those, not the first). The whole-recording endpoint carries its own
-opposite bias -- it charges a model for out-of-bout steps that may be walking INDIP missed -- which the coverage check
-bounds at 9.9% of out-of-bout seconds without eliminating.
+opposite bias: it charges a model for out-of-bout steps that may be walking INDIP missed, **and we cannot rule that
+out**. The coverage check does not bound it. `amb_frac` (median 9.9%, 13.9% weighted by out-of-bout seconds) is the
+share of out-of-bout seconds whose ENMO exceeds the 25th percentile of in-bout walking -- an activity-threshold
+descriptor, not an upper or lower bound on unlabelled walking, since walking below that threshold and non-walking arm
+movement above it are both possible by construction. Nor does the 96.4% median first-to-last bout span establish
+continuous annotation: **92 of 100 recordings contain an inter-bout gap over 10 minutes**, with a median largest gap of
+2,224 s. What survives is the measured span, the out-of-bout/in-bout ENMO ratio (~7.6%), and the activity fraction
+itself; what does not survive is the claim that together they eliminate missed walking as an explanation.
 
 So the defensible claim is **not** "stepcount is the best wrist step counter". It is that no single scalar ranks these
 models, because their error profiles differ qualitatively: equal balanced accuracy (.847 vs .849), opposite

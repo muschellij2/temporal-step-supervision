@@ -60,6 +60,14 @@ PAD_S = 0.5
 FS_IN = 100.0
 STD = ["clemson", "oxwalk", "combined", "all3", "released_clemson", "released_oxwalk"]
 
+# The only TVS participants with no wrist IMU: 106 of 108 are scorable. Their absence is a property
+# of the data, not a failed transfer. Everything ELSE that scores no units is a failure -- see the
+# guard in run_participant(). `read()` turns a missing file into an empty frame, so without that
+# guard a participant whose wrist.csv.gz never arrived is written out as a completed participant
+# with zero rows and reported `done` on every later call. The count silently drops by one and no
+# task fails.
+NO_WRIST = {"MS_2024", "PFF_4059"}
+
 
 def participants(tvs):
     return [(c, p.name) for c in COHORTS if (tvs / c).is_dir()
@@ -361,6 +369,18 @@ def run_participant(a, cohort, pid, models):
             bouts += b
             units += u
             print(f"  {cohort} {pid} {session} {unit}: {len(wu) / FS_IN / 60:.1f} min", flush=True)
+    key = f"{cohort}_{pid}"
+    if not units and key not in NO_WRIST:
+        absent = [s for s in ("free_living", "lab") if not (src / s / "wrist.csv.gz").exists()]
+        raise RuntimeError(
+            f"{key}: scored no unit rows"
+            + (f"; wrist.csv.gz absent for {', '.join(absent)}" if absent else
+               "; wrist data present but no unit met the bout/length requirements")
+            + f". Failing rather than writing an empty {key}_done.json, because a missing "
+              f"transfer and a participant with no wrist device are indistinguishable once "
+              f"that file exists. If this participant genuinely has no wrist IMU, add "
+              f"{key!r} to NO_WRIST.")
+
     meta = pd.read_csv(src / "info.csv").iloc[0].to_dict()
     for df, name in ((bouts, "bouts"), (units, "units"), (info["align"], "align")):
         out = pd.DataFrame(df)
